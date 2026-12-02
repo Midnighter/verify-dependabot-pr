@@ -11,6 +11,13 @@ updates:
     cooldown:
       default-days: 14
       semver-major-days: 21
+    groups:
+      # The typescript-eslint packages release in lockstep, so update them in
+      # one pull request rather than one each.
+      typescript-eslint:
+        patterns:
+          - "typescript-eslint"
+          - "@typescript-eslint/*"
 
   - package-ecosystem: github-actions
     directory: /
