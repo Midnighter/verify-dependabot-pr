@@ -30,8 +30,11 @@ updates:
     cooldown:
       default-days: 14
 
-  # The tool versions in .github/tool-requirements.txt, which the checks pass to
-  # `uvx --constraints`.
+  # .github holds the CI tools' compiled lock files, with hashes so that
+  # `uv pip sync --require-hashes` can check every download:
+  # tool-requirements.txt for zizmor, actionlint and ShellCheck, and
+  # build-constraints.txt for the packages that build actionlint-py.
+  # Dependabot reruns pip-compile on each update to refresh the pins and hashes.
   - package-ecosystem: pip
     directory: /.github
     schedule:
@@ -43,3 +46,22 @@ updates:
     cooldown:
       default-days: 14
       semver-major-days: 21
+    # requests' dependencies appear only in the compiled build-constraints.txt,
+    # and run code on the CI runner. Without `all`, Dependabot would update them
+    # only when a package named in a .in file needs it.
+    allow:
+      - dependency-type: all
+    groups:
+      # Review the build constraints together in one pull request. The tools
+      # stay out of the group because each bump changes what CI audits.
+      build-constraints:
+        patterns:
+          - setuptools
+          - wheel
+          - requests
+          - semver
+          - certifi
+          - charset-normalizer
+          - idna
+          - urllib3
+          - packaging
