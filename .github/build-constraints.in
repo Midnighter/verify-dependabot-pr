@@ -1,0 +1,10 @@
+# actionlint-py ships only a source package, so uv builds it on the runner, and
+# these are the packages its build runs (its build-system.requires). Compiled
+# into build-constraints.txt, which is passed to uv as `--build-constraints` so
+# that those packages are pinned and hashed too. Recompile from this directory
+# with:
+#   uvx --from pip-tools==7.6.1 pip-compile --generate-hashes --allow-unsafe --strip-extras build-constraints.in
+setuptools>=61.0.0
+wheel
+requests
+semver

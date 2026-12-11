@@ -1,0 +1,15 @@
+# Versions of the Python-packaged tools the checks run, kept here so that
+# Dependabot's pip ecosystem updates them. Dependabot sees the compiled
+# tool-requirements.txt next to this file and reruns pip-compile to refresh its
+# pins and hashes, so the version lives in one place instead of in each command.
+#
+# Do not edit tool-requirements.txt by hand. After changing a pin here, recompile
+# it from this directory with:
+#   uvx --from pip-tools==7.6.1 pip-compile --generate-hashes --allow-unsafe --strip-extras tool-requirements.in
+#
+# The `gh-actions-lock` extension is pinned in .github/workflows/checks.yml
+# instead: it is not a Python package, and Dependabot has no ecosystem for gh
+# extensions.
+actionlint-py==1.7.12.25
+shellcheck-py==0.11.0.1
+zizmor==1.33.1
