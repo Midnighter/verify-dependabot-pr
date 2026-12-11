@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- ShellCheck, actionlint and zizmor are installed from hash-pinned lock files,
+  and the install fails when a downloaded file does not match its hash. The
+  versions are in `.github/tool-requirements.in`, compiled with `pip-compile` to
+  `.github/tool-requirements.txt`. actionlint-py ships only a source package that
+  is built on the runner, so the packages that build runs are locked and hashed
+  in `.github/build-constraints.txt`, compiled from
+  `.github/build-constraints.in`. `scripts/run_tool.sh` installs both into a
+  venv at `.tools/` with `uv pip sync --require-hashes`, and `lint:shell`,
+  `lint:workflows`, `lint:zizmor` and the Workflow Security job run through it.
+  The previous `uvx --constraints` pinned versions only: uv ignores hashes in
+  files passed to `uvx`, `uv tool install` and `uv run --with-requirements`, so
+  a file with hashes would have been accepted unchecked. Dependabot's `pip`
+  ecosystem still updates the tools, by recompiling the locks. The CI jobs that
+  run these tools no longer use setup-uv's cache, because a cached build of
+  actionlint-py would skip the check of its build dependencies.
+
 ## [0.4.0] - 2026-11-20
 
 ### Security

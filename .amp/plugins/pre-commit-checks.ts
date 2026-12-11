@@ -40,12 +40,12 @@ export default function (amp: PluginAPI) {
       return { action: 'allow' };
     }
 
-    // Run in a login shell so uvx and gh from `~/.local/bin` are on PATH. When a file
+    // Run in a login shell so uv and gh from `~/.local/bin` are on PATH. When a file
     // under `.github/workflows/` differs from HEAD (staged, unstaged, or untracked),
-    // also run the Workflow Security job's zizmor audit, which takes its version from
-    // `.github/tool-requirements.txt`, and the CI `lockfile` job. Not only staged
-    // files: the checks run before git does, so files the same command stages are not
-    // staged yet.
+    // also run the Workflow Security job's zizmor audit, which scripts/run_tool.sh
+    // installs at the version and hashes in `.github/tool-requirements.txt`, and the
+    // CI `lockfile` job. Not only staged files: the checks run before git does, so
+    // files the same command stages are not staged yet.
     const script = `
       cd "$1" || exit 1
       shift

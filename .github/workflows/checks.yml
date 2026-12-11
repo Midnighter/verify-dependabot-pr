@@ -30,7 +30,12 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+      # No uv cache: a restored cache holds the actionlint-py wheel built on an
+      # earlier run, so uv would skip the build and never check its build
+      # dependencies against .github/build-constraints.txt.
       - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: false
       - run: npm ci --ignore-scripts
       - run: npm audit --omit=dev
       - run: npm audit --audit-level=high

@@ -36,16 +36,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # No uv cache, so every download is checked against its hash, as in the
+      # checks workflow.
       - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: false
 
       # Runs zizmor directly rather than through zizmorcore/zizmor-action, so
       # that its version lives in .github/tool-requirements.txt where Dependabot
-      # updates it. `--format=github` reports findings as annotations, the same
-      # as the action's `annotations: true`; the action's SARIF upload would need
-      # `security-events: write`. zizmor exits non-zero on any finding, so the
-      # job still fails. Mirrors the `lint:zizmor` npm script, spelled out here
-      # because this job installs uv but no Node.
+      # updates it. scripts/run_tool.sh installs it from that file with its
+      # hashes checked, which `uvx` would not do. `--format=github` reports
+      # findings as annotations, the same as the action's `annotations: true`;
+      # the action's SARIF upload would need `security-events: write`. zizmor
+      # exits non-zero on any finding, so the job still fails. Mirrors the
+      # `lint:zizmor` npm script, spelled out here because this job installs uv
+      # but no Node.
       - name: Audit the workflows
         run: >-
-          uvx --constraints .github/tool-requirements.txt --from zizmor zizmor
+          scripts/run_tool.sh zizmor
           --format=github .github/workflows action.yml

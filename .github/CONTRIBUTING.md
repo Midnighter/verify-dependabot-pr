@@ -35,11 +35,24 @@ the approach.
 ## Development setup
 
 Node.js 24 or later is required. The shell script, workflow and workflow
-security linters run through [uv](https://docs.astral.sh/uv/)'s `uvx`, which
-fetches them on first use. Their versions are pinned in
-`.github/tool-requirements.txt`, which each command passes to
-`uvx --constraints`, so the version lives in one place and Dependabot's `pip`
-ecosystem updates it. Edit that file to change a tool version.
+security linters (ShellCheck, actionlint and zizmor) are Python packages that
+`scripts/run_tool.sh` installs with [uv](https://docs.astral.sh/uv/) into a venv
+at `.tools/`, which git ignores, and runs from there. uv needs a Python on the
+machine or downloads one.
+
+Their versions live in `.github/tool-requirements.in`. Its compiled lock,
+`.github/tool-requirements.txt`, pins every package with hashes, and
+`.github/build-constraints.txt` does the same for the packages that build
+actionlint-py. The script installs with `uv pip sync --require-hashes`, which
+fails on a hash mismatch; `uvx` would install a file whatever its hashes say.
+Dependabot's `pip` ecosystem normally bumps these tools: it reruns `pip-compile`
+and updates the pins and hashes together. To bump one by hand, edit its pin in
+`.github/tool-requirements.in` and recompile with the command in that file's
+comment. Do not edit the `.txt` files. A `.tools/` venv that already has the
+pinned versions skips the download, and with it the hash check, and a cached
+actionlint-py build skips the check of its build dependencies. CI starts without
+`.tools/` and with uv's cache turned off; to check everything locally, delete
+`.tools/` and run with `UV_NO_CACHE=1`.
 
 ```bash
 # Install dependencies (clean install — matches CI exactly).
