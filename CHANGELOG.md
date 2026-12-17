@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The quickstart now verifies and merges from a `workflow_run` workflow, which
+  runs as the default branch defines it. The previous `pull_request` workflow
+  ran as the pull request's branch defined it, so someone who could push to a
+  Dependabot branch could replace the step that runs this action with one that
+  passes, and a pending auto-merge would then merge their change. The new
+  workflow merges the verified commit directly rather than enabling auto-merge,
+  and no longer approves the pull request with `GITHUB_TOKEN`. A new README
+  section shows how to merge through a GitHub App instead, for repositories
+  that require approval of the most recent push.
 - ShellCheck, actionlint and zizmor are installed from hash-pinned lock files,
   and the install fails when a downloaded file does not match its hash. The
   versions are in `.github/tool-requirements.in`, compiled with `pip-compile` to

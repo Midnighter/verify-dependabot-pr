@@ -18,93 +18,175 @@ changes regardless of this action's result.
 
 ## Quickstart
 
-This Action is intended to be used for auto-merging Dependabot pull requests.
-For the below workflow to succeed, you must [enable
-auto-merging](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/automatically-merging-a-pull-request#enabling-auto-merge)
-on your repository. Additionally, you need to [allow GitHub Actions to create
-and approve pull
-requests](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#preventing-github-actions-from-creating-or-approving-pull-requests).
-Very likely, you will also want to enable branch protection rules and [require
-status
-checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
-to pass before merging.
+This Action is intended to be used for merging Dependabot pull requests
+automatically. The workflow below verifies the pull request and merges it in a
+workflow that the pull request cannot change.
 
-Add the following workflow. On `pull_request` events the action takes the PR
-number and head commit from the event and uses the built-in `GITHUB_TOKEN`, so
-it needs no inputs. The `merge` job approves and merges only the head commit
-that the action verified.
+> [!WARNING]
+> **Do not run the merge from a `pull_request` workflow.** GitHub runs a
+> `pull_request` workflow as the pull request's own branch defines it. Someone
+> who can push to a Dependabot branch can therefore replace the step that runs
+> this action with one that always passes, under the same job name, and a
+> required status check cannot tell the two apart. A `workflow_run` workflow
+> always runs as the default branch defines it, whatever the pull request
+> changes.
+
+Add the following workflow. It runs when your CI workflow finishes for a pull
+request that Dependabot pushed, verifies that the head commit CI ran for is
+still the pull request's head and is Dependabot's, and then merges that commit
+if it is a patch or minor update.
 
 Reference the action by a release tag or, better, by the commit SHA that the tag
 points to. `main` does not contain the built action.
 
 ```yaml
-name: Auto-Merge Dependabot PR
+name: Merge Dependabot PR
 
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    branches: [main]
+# Runs from the default branch, never from the pull request, so a push to a
+# Dependabot branch cannot change what this workflow does. It checks out no
+# code from the pull request and runs none.
+on: # zizmor: ignore[dangerous-triggers] runs no code from the pull request
+  workflow_run:
+    # Every workflow whose checks the branch rules require. Each completed run
+    # tries the merge, and GitHub accepts it only once every required check on
+    # the head commit has passed.
+    workflows: [CI]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   verify:
+    # The actor only saves a run on other pull requests; the action decides.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     permissions:
       contents: read
       pull-requests: read
     runs-on: ubuntu-slim
     timeout-minutes: 5
-    # Only run for Dependabot PRs — avoids wasting API quota on human PRs.
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
     outputs:
+      verified: ${{ steps.verify.outputs.verified }}
       head-sha: ${{ steps.verify.outputs.head-sha }}
     steps:
       - name: Verify Dependabot PR
         id: verify
         uses: Midnighter/verify-dependabot-pr@0.4.0
+        with:
+          pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
+          head-sha: ${{ github.event.workflow_run.head_sha }}
 
   merge:
+    needs: [verify]
+    if: needs.verify.outputs.verified == 'true'
     permissions:
       contents: write
       pull-requests: write
     runs-on: ubuntu-slim
     timeout-minutes: 5
-    needs: [verify]
+    # Several workflows can finish at once; one merge attempt at a time.
+    concurrency:
+      group: merge-dependabot-${{ github.event.workflow_run.pull_requests[0].number }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ needs.verify.outputs.head-sha }}
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-        with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-      - name: Enable auto-merge for Dependabot PRs
-        if: |
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        # Fails if the PR head is no longer the verified commit.
-        run: gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          HEAD_SHA: ${{ needs.verify.outputs.head-sha }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Approve PR
-        if: |
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        # Approves the verified commit, not whatever the head is by now.
+      - name: Merge the verified commit if it is a patch or minor update
         run: |
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
-            -f commit_id="$HEAD_SHA" -f event=APPROVE --silent
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ needs.verify.outputs.head-sha }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          if ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::The action returned no verified head commit."
+            exit 1
+          fi
+
+          # The action verified every commit as Dependabot's, so this message
+          # is Dependabot's own metadata. It lists each update's type, except
+          # in a security update, whose type follows from the versions in its
+          # "Updates `name` from x to y" or "Bumps name from x to y." line,
+          # as dependabot/fetch-metadata works it out. A dependency with
+          # neither prints "unknown", and the update is left for review.
+          types=$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}" --jq .commit.message | awk '
+            function kind(from, to,  f, t) {
+              sub(/^v/, "", from); sub(/^v/, "", to)
+              if (from == to) return "unknown"
+              split(from, f, "."); split(to, t, ".")
+              if (f[1] != t[1]) return "version-update:semver-major"
+              if (f[2] != t[2]) return "version-update:semver-minor"
+              return "version-update:semver-patch"
+            }
+            function flush() { if (name != "" && !typed) untyped[name]++; name = "" }
+            /^---$/ { yaml = 1; next }
+            /^\.\.\.$/ { flush(); yaml = 0; next }
+            yaml && /^- dependency-name: / { flush(); name = $3; gsub(/"/, "", name); typed = 0; next }
+            yaml && /^  update-type: / { typed = 1; print $2; next }
+            !yaml && /^Updates `[^`]+` from [^ ]+ to [^ ]+$/ {
+              n = $2; gsub(/`/, "", n); found[n]++; print kind($4, $6); next
+            }
+            !yaml && /^Bumps [^ ]+ from [^ ]+ to [^ ]+\.$/ {
+              n = $2; sub(/^\[/, "", n); sub(/\].*/, "", n); v = $6; sub(/\.$/, "", v)
+              found[n]++; print kind($4, v); next
+            }
+            END { flush(); for (n in untyped) if (found[n] < untyped[n]) print "unknown: " n }
+          ')
+          if [ -z "$types" ] || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
+            echo "::notice::Not only patch or minor updates (${types:-none listed}); leaving it for review."
+            exit 0
+          fi
+
+          # Merge only once nothing blocks it, so the runs that finish before
+          # the last required check do not fail. GitHub enforces the rules
+          # either way; this only decides when to ask.
+          for _ in 1 2 3 4 5 6; do
+            status=$(gh pr view "$PR_NUMBER" --json state,mergeStateStatus \
+              --jq '.state + " " + .mergeStateStatus')
+            [ "$status" != "OPEN UNKNOWN" ] && break
+            sleep 5
+          done
+          if [ "$status" != "OPEN CLEAN" ]; then
+            echo "::notice::Not merging yet: ${status}. A later run tries again."
+            exit 0
+          fi
+
+          # Fails if anyone pushed since the action verified the head commit.
+          gh pr merge "$PR_NUMBER" --squash --match-head-commit "$HEAD_SHA"
 ```
 
-Make the `verify` job a required status check (see
-[Branch protection setup](#branch-protection-setup)). A push after auto-merge
-was enabled then starts a new run, and the PR merges only if that run passes.
+Adapt it to your repository:
+
+- **`workflows`** lists the workflows by their `name:`. List every workflow
+  that produces a required status check, so that whichever finishes last
+  triggers the merge. A required check that no listed workflow produces, such
+  as CodeQL's default setup, can finish last and leave the pull request open
+  until the next run.
+- **`--squash`** is the merge method. Use one your branch rules allow.
+- **Branch rules** still decide what may merge. [Require status
+  checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
+  for your tests: the workflow merges through them, without bypassing them.
+
+Three choices in it are deliberate:
+
+- **It merges directly instead of enabling auto-merge.** Auto-merge, once
+  enabled, survives pushes by anyone with write access, and the checks that
+  then let it merge come from workflows the new push defines. A direct merge
+  conditioned on the verified commit fails as soon as the head changes.
+- **It reads the update type from the commit message.**
+  [`dependabot/fetch-metadata`](https://github.com/dependabot/fetch-metadata)
+  needs a `pull_request` event and does not run here. The message is
+  Dependabot's because the action has just verified the commit. Security
+  updates, grouped or not, list no update type, so the workflow compares the
+  versions the message gives, the same way `fetch-metadata` does. A grouped
+  update merges only if every dependency in it is a patch or minor update, and
+  one whose versions the message does not give is left for review.
+- **It does not approve the pull request.** Approving with `GITHUB_TOKEN` needs
+  the setting that [allows GitHub Actions to approve pull
+  requests](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#preventing-github-actions-from-creating-or-approving-pull-requests),
+  and with it a workflow on any branch can approve that branch's pull request.
+  If your rules require approval of the most recent push, which Dependabot
+  always makes, the pull request stays blocked; see [Merging through a GitHub
+  App](#merging-through-a-github-app).
 
 ## Inputs
 
@@ -184,6 +266,128 @@ Server 3.19 and later and needs no permission beyond `contents: read`. On an
 older instance it answers `404`, and the action fails rather than skip the
 check.
 
+### Merging through a GitHub App
+
+The [Quickstart](#quickstart) workflow cannot merge if your branch rules
+require **approval of the most recent reviewable push**. Dependabot always makes
+that push, and the workflow does not approve, so the pull request stays
+`BLOCKED`. To keep the rule for everyone else, let a GitHub App that only the
+default branch can use merge past it, while every other rule still applies.
+
+1. **Create a GitHub App** under **Settings → Developer settings → GitHub
+   Apps**, with no webhook and these repository permissions: **Contents: Read
+   and write** and **Pull requests: Read and write**. If Dependabot updates
+   GitHub Actions in the repository, also grant **Workflows: Read and write**,
+   which GitHub requires for changes to workflow files, and uncomment
+   `permission-workflows` in the workflow below. The token asks only for the
+   permissions listed there, and asking for one the installation lacks fails.
+   Install it on this repository only, and generate a private key. If you add
+   a permission later, also accept it on the installation.
+2. **Create an environment** named `dependabot-merge` under **Settings →
+   Environments**. Under **Deployment branches and tags**, allow only your
+   default branch. Add the private key as the environment secret
+   `MERGE_APP_PRIVATE_KEY` and the App's client ID as the environment variable
+   `MERGE_APP_CLIENT_ID`.
+3. **Split off last-push approval.** Turn it off in your existing ruleset,
+   which keeps requiring pull requests, status checks, signatures and the rest
+   for everyone, the App included. Add a second ruleset on the default branch
+   with only a **Require a pull request before merging** rule that has
+   last-push approval on, and add the App to that ruleset's bypass list with
+   **For pull requests only**. The App then bypasses only that one setting.
+4. **Change the `merge` job** of the Quickstart workflow as below. The
+   update-type check stays as it is.
+
+```diff
+   merge:
+     needs: [verify]
+     if: needs.verify.outputs.verified == 'true'
++    # Only runs from the default branch can deploy to this environment, so
++    # only they get the App's private key.
++    environment: dependabot-merge
+     permissions:
+-      contents: write
+-      pull-requests: write
++      contents: read
+     runs-on: ubuntu-slim
+     timeout-minutes: 5
+     # Several workflows can finish at once; one merge attempt at a time.
+     concurrency:
+       group: merge-dependabot-${{ github.event.workflow_run.pull_requests[0].number }}
+     env:
+-      GH_TOKEN: ${{ github.token }}
+       GH_REPO: ${{ github.repository }}
+       PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+       HEAD_SHA: ${{ needs.verify.outputs.head-sha }}
+     steps:
++      - name: Get a token for the merging App
++        id: app-token
++        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
++        with:
++          client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
++          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
++          permission-contents: write
++          permission-pull-requests: write
++          # Uncomment if you granted the App Workflows permission (step 1).
++          # permission-workflows: write
++
+       - name: Merge the verified commit if it is a patch or minor update
++        env:
++          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+         run: |
+           ...
+
+-          # Merge only once nothing blocks it, so the runs that finish before
+-          # the last required check do not fail. GitHub enforces the rules
+-          # either way; this only decides when to ask.
+-          for _ in 1 2 3 4 5 6; do
+-            ...
+-          fi
+-
+-          # Fails if anyone pushed since the action verified the head commit.
+-          gh pr merge "$PR_NUMBER" --squash --match-head-commit "$HEAD_SHA"
++          # GitHub still enforces every rule the App cannot bypass. A later
++          # run retries only what time fixes: a required check that has not
++          # passed yet, or a conflict that Dependabot rebases away. Anything
++          # else fails the run, such as 409 because someone pushed after the
++          # action verified the head, or a rule that no later run satisfies.
++          if ! body=$(gh api --method PUT "repos/${GH_REPO}/pulls/${PR_NUMBER}/merge" \
++              -f merge_method=squash -f sha="$HEAD_SHA"); then
++            status=$(jq -r '.status // empty' <<<"$body" 2>/dev/null || true)
++            message=$(jq -r '.message // empty' <<<"$body" 2>/dev/null || true)
++            message=${message//$'\n'/ }
++            # Every violation GitHub lists must be one that a later run can
++            # clear; one that it cannot, such as a missing App permission,
++            # fails the run even when a check is still running.
++            retryable='Required status check "[^"]+" is (expected|in progress)\.|Pull Request has merge conflicts'
++            if [ "$status" = 405 ] &&
++              grep -qxE "(Repository rule violations found  )?(${retryable})(  ${retryable})*( *)" <<<"$message"; then
++              echo "::notice::Not merging yet: ${message}"
++              exit 0
++            fi
++            echo "::error::Not merging: ${message:-$body}"
++            exit 1
++          fi
+```
+
+The waiting loop goes because the App, too, sees the pull request as
+`BLOCKED`, and `gh pr merge` refuses a blocked pull request, so the merge goes
+through the REST API instead. Only two refusals end with a notice: a required
+check that has not passed yet, and a merge conflict, which Dependabot resolves
+by rebasing. The runs that finish before the last required check therefore
+stay green, and the last one merges. Every other refusal fails the run, such
+as a `409` because someone pushed after verification, a merge method your
+rules do not allow, or a missing App permission.
+
+Two things would undo the protection:
+
+- **Do not add GitHub Actions as the bypass actor**, or let `GITHUB_TOKEN`
+  merge past the rule. A `pull_request` workflow on any branch can use that
+  identity, which is the attack the Quickstart avoids.
+- **Do not store the private key as a repository secret.** A `pull_request`
+  workflow that someone with write access pushes can read repository secrets.
+  The environment's branch restriction is what keeps the key on the default
+  branch.
+
 ### Using outputs in subsequent steps
 
 Let later steps decide what to do instead of failing the job. Pass the outputs
@@ -246,18 +450,16 @@ policy, add these lines explicitly to the job or workflow that calls this action
 
 ## Branch protection setup
 
-To make this action a mandatory gate before merging, add it as a required status
-check in your branch protection rules:
+The [Quickstart](#quickstart) workflow is the gate: it merges nothing it has not
+verified, and it runs as the default branch defines it. Keep branch rules that
+require your tests to pass, so that its merge goes through them.
 
-1. Go to **Settings → Branches** in your repository.
-2. Edit the branch protection rule for your default branch (usually `main`).
-3. Enable **Require status checks to pass before merging**.
-4. Search for and select the job name that runs this action (e.g. `verify`).
-5. Optionally enable **Restrict who can push to matching branches** and add only
-   the Dependabot app so that only verified Dependabot PRs can land.
-
-For organisations using GitHub's Ruleset feature, create a **branch ruleset**
-and add the job as a required workflow under **Require workflows to pass**.
+Do not rely on a required status check named after the job that runs this
+action. A required check names a job, not the workflow file it comes from, and
+a pull request's own workflows can report a passing job under the same name
+without running the action. In an organisation, a ruleset that requires a
+workflow under **Require workflows to pass before merging** does pin the
+workflow file to a ref the pull request cannot change.
 
 ## Threat model
 
@@ -282,9 +484,10 @@ This action does **not** protect against:
 
 - A compromised Dependabot service issuing PRs with malicious dependency updates.
 - A repository admin who grants write access to an untrusted actor.
-- A commit pushed after auto-merge was enabled, unless the job that runs this
-  action is a required status check, so that the run the push starts must pass
-  too.
+- A workflow that the pull request can change. Running this action from a
+  `pull_request` workflow lets a push to the branch replace the step, and a
+  pending auto-merge then merges on the replacement's result. Run it as the
+  [Quickstart](#quickstart) does.
 - Attacks that occur after a PR has been merged.
 
 ## Troubleshooting
@@ -322,6 +525,10 @@ Check the `reason` output for the specific failure. Common causes:
 
 The workflow does not run on a `pull_request` event. Pass `pr-number` and
 `head-sha` yourself.
+
+On `workflow_run`, `pr-number` is empty when GitHub lists no pull request for
+the run, which it does for a branch in a fork. The action fails, and nothing is
+merged.
 
 ### The action fails with an API rate-limit error
 
