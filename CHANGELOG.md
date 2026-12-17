@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The action checks every pull request whatever the job's environment holds.
+  Until now the entry point ran the checks only when `JEST_WORKER_ID` was
+  empty, so anything that set that variable in the job, such as the workflow
+  configuration, `GITHUB_ENV` or the runner, made releases up to 0.4.0 exit 0
+  with no outputs and check nothing. The entry point is now `src/index.ts`,
+  which always runs, and `src/main.ts` only exports `run` for the tests. A new
+  test runs the built bundle with `JEST_WORKER_ID` set and expects the checks
+  to run.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

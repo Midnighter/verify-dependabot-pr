@@ -25,8 +25,14 @@ const config: Config = {
       displayName: 'acceptance',
       testMatch: ['<rootDir>/tests/acceptance/**/*.steps.ts'],
     },
+    {
+      ...shared,
+      displayName: 'bundle',
+      testMatch: ['<rootDir>/tests/bundle/**/*.test.ts'],
+    },
   ],
-  collectCoverageFrom: ['src/**/*.ts'],
+  // src/index.ts is covered by the bundle project, which runs the built file.
+  collectCoverageFrom: ['src/**/*.ts', '!src/index.ts'],
   coverageThreshold: {
     global: {
       branches: 100,

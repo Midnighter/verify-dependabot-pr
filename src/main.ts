@@ -124,8 +124,3 @@ export async function run(): Promise<void> {
     core.setFailed(message);
   }
 }
-
-/* istanbul ignore next -- entry point guard */
-if (!process.env.JEST_WORKER_ID) {
-  run();
-}
