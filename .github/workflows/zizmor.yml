@@ -38,7 +38,7 @@ jobs:
 
       # No uv cache, so every download is checked against its hash, as in the
       # checks workflow.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
