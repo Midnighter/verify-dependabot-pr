@@ -212,11 +212,13 @@ case_runs "a fork whose repository was deleted" skip \
   "$(pull_request Bot open main null)" env
 
 echo "Required checks it must accept:"
-# GitHub's code scanning check concludes neutral on most Dependabot PRs, and
-# the rules accept that. Nothing else may.
-case_runs "code scanning concluded neutral" merge \
+# GitHub's code scanning check concludes neutral on most Dependabot PRs when it
+# cannot find main's configurations, and the rules accept that. Nothing else
+# may.
+case_runs "code scanning neutral, configurations not found" merge \
   "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"')"
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"
+    | .output = { title: "2 configurations not found" }')"
 case_runs "a cancelled run that a newer run replaced" merge \
   "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 0)"
@@ -246,7 +248,15 @@ case_runs "a required check only from a different app" skip \
   "CHECK_RUNS_JSON=$(check_runs_with dependency-review '.app.id = 99')"
 case_runs "code scanning neutral from a different app" skip \
   "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.app.id = 99 | .conclusion = "neutral"')"
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.app.id = 99 | .conclusion = "neutral"
+    | .output = { title: "2 configurations not found" }')"
+case_runs "code scanning neutral for another reason" skip \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"
+    | .output = { title: "New alerts found" }')"
+case_runs "code scanning neutral with no explanation" skip \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"')"
 case_runs "a newer run of a check was cancelled" skip \
   "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 100)"

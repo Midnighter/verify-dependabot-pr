@@ -33,10 +33,11 @@
 #
 # A check counts only when it concluded success, with one exception. GitHub's
 # code scanning check, "CodeQL" from the github-advanced-security app, concludes
-# neutral on most Dependabot pull requests, with "2 configurations not found":
-# it cannot compare alerts against main, and says so. GitHub lets a neutral
-# check satisfy the rules, and refusing it here would refuse nearly every
-# Dependabot PR. No other check may be neutral, and none may be skipped.
+# neutral on most Dependabot pull requests, titled "2 configurations not
+# found": it cannot compare alerts against main, and says so. GitHub lets a
+# neutral check satisfy the rules, and refusing it here would refuse nearly
+# every Dependabot PR. Only that notice is accepted, not any neutral result
+# from the app. No other check may be neutral, and none may be skipped.
 #
 # Only check runs are understood. A required check without an integration ID
 # could be a commit status, which this does not read, so it is refused.
@@ -77,7 +78,8 @@ verdicts=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=1
       elif $run.conclusion == "success" then "pass\t\($req.context)\tsuccess"
       elif $run.conclusion == "neutral" and $req.context == "CodeQL"
         and $req.integration_id == $code_scanning_app
-        then "pass\t\($req.context)\tneutral, accepted for code scanning"
+        and (($run.output.title // "") | test("^[0-9]+ configurations? not found$"))
+        then "pass\t\($req.context)\tneutral, \($run.output.title)"
       else "fail\t\($req.context)\t\($run.conclusion)"
       end')
 

@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rules require. The new `scripts/check_required_checks.sh` reads the
   required checks from `main`'s rules and the check runs of the exact commit
   being pushed. It accepts only `success`, plus the `neutral` conclusion of
-  code scanning's `CodeQL` check, and refuses cancelled, skipped, missing,
+  code scanning's `CodeQL` check when it reports that configurations were not
+  found, and refuses cancelled, skipped, missing,
   still-running and wrong-app results.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
