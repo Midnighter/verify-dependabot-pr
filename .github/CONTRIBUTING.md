@@ -187,7 +187,10 @@ npm run test:merge-script
 
 The `live` job also runs the check script against the heads of recently merged
 Dependabot pull requests, which must read as passed. That is the only place its
-requests meet GitHub's real responses.
+requests meet GitHub's real responses. A required check that none of those pull
+requests ran, because it was added to the ruleset since, is skipped with a note,
+so adding a required check does not fail the `live` job, which is itself
+required. Any other verdict on any of them fails it.
 
 Add a case when you add a guard. The most valuable ones are those where the
 script would push something other than the commit it checked.

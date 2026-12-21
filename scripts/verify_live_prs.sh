@@ -142,14 +142,56 @@ done
 # passed. That catches the response shape or the required list changing under
 # the script, which its stubbed tests cannot. It cannot show that a cancelled
 # check is refused; only the stubbed tests can.
+#
+# The required list is today's, and these heads are older. A check added to the
+# ruleset ran on none of them, so the gate says "no run reported" for it on
+# every one. That must not fail this job: it is itself a required check, so
+# failing would block every pull request, including the one that fixes it,
+# until someone bypasses the rules. A check that no anchor reported is skipped,
+# with a note, and only that. Anything else a gate verdict says, on any anchor,
+# fails.
 echo "Merged Dependabot PRs whose required checks must read as passed:"
+declare -A gate_verdicts unreported
 for pr in "${verified_prs[@]}"; do
   head=$(gh api "repos/${REPO}/pulls/${pr}" --jq .head.sha)
-  if verdicts=$(scripts/check_required_checks.sh "${REPO}" "${head}" main 2>&1); then
-    printf 'ok    PR #%-4s %s\n' "${pr}" "${head:0:7}"
+  gate_verdicts[${pr}]=$(scripts/check_required_checks.sh "${REPO}" "${head}" main 2>&1 || true)
+  while IFS=$'\t' read -r verdict name reason; do
+    if [[ "${verdict}" == pending && "${reason}" == "no run reported"* ]]; then
+      unreported[${name}]=$((${unreported[${name}]:-0} + 1))
+    fi
+  done <<<"${gate_verdicts[${pr}]}"
+done
+
+for name in "${!unreported[@]}"; do
+  if [[ "${unreported[${name}]}" -eq ${#verified_prs[@]} ]]; then
+    echo "note  no anchor reported \"${name}\", a required check added since they ran; not checked"
+  fi
+done
+
+for pr in "${verified_prs[@]}"; do
+  problems=""
+  passes=0
+  while IFS=$'\t' read -r verdict name reason; do
+    if [[ "${verdict}" == pass ]]; then
+      passes=$((passes + 1))
+    elif [[ "${verdict}" == pending && "${reason}" == "no run reported"* &&
+      "${unreported[${name}]:-0}" -eq ${#verified_prs[@]} ]]; then
+      :
+    else
+      problems+="${verdict}"$'\t'"${name}"$'\t'"${reason}"$'\n'
+    fi
+  done <<<"${gate_verdicts[${pr}]}"
+
+  # Every check unreported would pass the loop above and prove nothing.
+  if ((passes == 0)); then
+    problems+="no required check read as passed"$'\n'
+  fi
+
+  if [[ -z "${problems}" ]]; then
+    printf 'ok    PR #%-4s %s checks passed\n' "${pr}" "${passes}"
   else
-    printf 'FAIL  PR #%-4s %s\n' "${pr}" "${head:0:7}"
-    printf '        %s\n' "${verdicts//$'\n'/$'\n'        }"
+    printf 'FAIL  PR #%-4s\n' "${pr}"
+    printf '        %s\n' "${problems%$'\n'}"
     failed=1
   fi
 done
