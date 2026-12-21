@@ -6,14 +6,23 @@
 # The merge script keeps no copy of the action's commit rules, so there is
 # nothing here about signatures or commit authorship. What it does cover is the
 # script's mechanical safety, which holds whether or not a PR was reviewed:
-# which pull requests it will touch at all, and that it pushes the exact commit
-# whose checks passed rather than wherever the branch has moved to since.
+# which pull requests it will touch at all, that every status check main's
+# rules require succeeded on the commit, and that it pushes that exact commit
+# rather than wherever the branch has moved to since.
 #
 # `gh` and `git` are replaced by stubs on PATH, so no network or repository is
 # needed and nothing can be pushed. The push stub prints the ref it was given,
 # which is the only signal a case reads as success: it stands in for a
 # fast-forward of main, so a change that pushes the wrong commit, or pushes
 # when it should not, is what these cases exist to catch.
+#
+# The stub answers the two REST calls scripts/check_required_checks.sh makes,
+# which the cases below feed with the rules and check runs a real repository
+# could hold, so that script runs unstubbed. `gh pr checks` exits 99: the merge
+# script must not ask it, because the real one exits 0 for cancelled and
+# skipped checks, which no stubbed exit status can show. This file cannot prove
+# the response shapes match GitHub's; the live job runs the same check against
+# the real API.
 #
 #   scripts/verify_merge_script.sh
 #
@@ -36,14 +45,17 @@ PATH="${work}/bin:${PATH}"
 
 # Serves PR_JSON for the pull request endpoint and applies whatever --jq filter
 # the script asked for, so the script parses its own real output. CHECKS_EXIT
-# decides whether required checks pass, and PR_VIEW_SHA what the PR's head is
-# by the time the script re-reads it. Everything that would change state
-# succeeds silently.
+# decides nothing about checks (see below), and PR_VIEW_SHA what the PR's head
+# is by the time the script re-reads it. RULES_JSON is what main's rules
+# endpoint returns, and CHECK_RUNS_JSON what the check-runs endpoint returns,
+# one JSON document per page. Everything that would change state succeeds
+# silently.
 cat >"${work}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"repo view"*) echo "Midnighter/verify-dependabot-pr"; exit 0 ;;
-  *"pr checks"*) exit "${CHECKS_EXIT:-0}" ;;
+  *"pr checks"*) echo "gh pr checks must not gate the push" >&2; exit 99 ;;
+  *"check-runs"*) printf '%s\n' "${CHECK_RUNS_JSON}"; exit 0 ;;
   *"pr comment"* | *"--method POST"*) exit 0 ;;
   *"pr view"*) echo "${PR_VIEW_SHA:-${HEAD_SHA}}"; exit 0 ;;
 esac
@@ -55,7 +67,11 @@ for arg in "$@"; do
   previous="${arg}"
 done
 
-printf '%s' "${PR_JSON}" | jq -r "${filter}"
+case "$*" in
+  *"rules/branches"*) body="${RULES_JSON}" ;;
+  *) body="${PR_JSON}" ;;
+esac
+printf '%s' "${body}" | jq -r "${filter}"
 STUB
 
 # The branch always looks rebased onto main, so the wait loop exits at once and
@@ -99,6 +115,49 @@ pull_request() { # author type, state, base ref, head repo ID or null
 genuine_pull_request() {
   pull_request Bot open main "${BASE_REPO_ID}"
 }
+
+# main's required checks as [context, integration ID]. The IDs are GitHub
+# Actions' and code scanning's.
+readonly REQUIRED_CHECKS='[["zizmor", 15368], ["dependency-review", 15368],
+  ["CodeQL", 57789], ["checks / ci (24)", 15368], ["checks / ci (26)", 15368],
+  ["checks / live", 15368], ["checks / lockfile", 15368]]'
+
+# What the rules endpoint returns for main, with the required checks in it.
+rules_json() {
+  jq --null-input --compact-output --argjson required "${REQUIRED_CHECKS}" '
+    [{ type: "deletion" },
+     { type: "required_status_checks",
+       parameters: { required_status_checks:
+         ($required | map({ context: .[0], integration_id: .[1] })) } }]'
+}
+
+# One page of the check-runs endpoint: a succeeded run of every required check,
+# from its required app, then the jq filter given, applied to the list of runs.
+check_runs_page() { # jq filter
+  jq --null-input --compact-output --argjson required "${REQUIRED_CHECKS}" \
+    "{ check_runs: (\$required | to_entries | map({
+         id: (.key + 1), name: .value[0], app: { id: .value[1] },
+         status: \"completed\", conclusion: \"success\",
+         started_at: \"2026-12-17T10:00:00Z\" })
+       | ${1:-.}) }"
+}
+
+# Every required check succeeded, except the one named, which gets the jq
+# assignment given, such as '.conclusion = "cancelled"'.
+check_runs_with() { # check name, jq assignment
+  check_runs_page "map(if .name == \"$1\" then $2 else . end)"
+}
+
+# An extra run of one check, started at the time given, as a rerun would be.
+check_runs_rerun() { # check name, conclusion, start time
+  check_runs_page ". + [map(select(.name == \"$1\"))[0]
+    | .id = 100 | .conclusion = \"$2\" | .started_at = \"$3\"]"
+}
+
+# By default every required check succeeded, so a case varies one thing.
+RULES_JSON="$(rules_json)"
+CHECK_RUNS_JSON="$(check_runs_page)"
+export RULES_JSON CHECK_RUNS_JSON
 
 failed=0
 
@@ -151,9 +210,50 @@ case_runs "a fork, by head repository ID" skip \
 case_runs "a fork whose repository was deleted" skip \
   "$(pull_request Bot open main null)" env
 
+echo "Required checks it must accept:"
+# GitHub's code scanning check concludes neutral on most Dependabot PRs, and
+# the rules accept that. Nothing else may.
+case_runs "code scanning concluded neutral" merge \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"')"
+case_runs "a cancelled run that a newer run replaced" merge \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 2026-12-17T09:00:00Z)"
+case_runs "the required checks spread over two pages" merge \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_page '.[:3]')
+$(check_runs_page '.[3:]')"
+
 echo "Conditions under which it must not push:"
-case_runs "required checks are failing" skip \
-  "$(genuine_pull_request)" env CHECKS_EXIT=1
+for conclusion in failure cancelled skipped neutral timed_out action_required stale; do
+  case_runs "a required check ${conclusion}" skip \
+    "$(genuine_pull_request)" env \
+    "CHECK_RUNS_JSON=$(check_runs_with "checks / ci (24)" ".conclusion = \"${conclusion}\"")"
+done
+case_runs "a required check cancelled, and another neutral" skip \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_page 'map(if .name == "zizmor" then .conclusion = "neutral"
+    elif .name == "checks / live" then .conclusion = "cancelled" else . end)')"
+case_runs "a required check never reported" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_page 'map(select(.name != "zizmor"))')"
+case_runs "a required check is still running" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_with zizmor '.status = "in_progress" | .conclusion = null')"
+case_runs "a required check only from a different app" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_with dependency-review '.app.id = 99')"
+case_runs "code scanning neutral from a different app" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.app.id = 99 | .conclusion = "neutral"')"
+case_runs "a newer run of a check was cancelled" skip \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 2026-12-17T11:00:00Z)"
+case_runs "the rules list no required checks" skip \
+  "$(genuine_pull_request)" env 'RULES_JSON=[{"type":"deletion"}]'
+case_runs "a required check without an integration ID" skip \
+  "$(genuine_pull_request)" env \
+  'RULES_JSON=[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
 case_runs "the PR head moved while checks ran" skip \
   "$(genuine_pull_request)" env "PR_VIEW_SHA=${OTHER_SHA}"
 case_runs "the commit is not a fast-forward of main" skip \

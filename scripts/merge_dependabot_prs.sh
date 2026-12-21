@@ -5,8 +5,8 @@
 #
 #   1. Comment "@dependabot rebase" on the PR so its branch is rebased onto
 #      the current tip of main (dependabot re-signs the commit itself).
-#   2. Wait for dependabot to push the rebased commit and for required
-#      checks ("ci (24)", "ci (26)") to pass.
+#   2. Wait for dependabot to push the rebased commit and for every status
+#      check that main's rules require to succeed on that commit.
 #   3. Approve that commit and fast-forward main to it
 #      (git push origin <sha>:refs/heads/main) - no merge commit, no squash,
 #      preserving dependabot's original signature.
@@ -24,16 +24,22 @@
 # is to use its own released action, not to re-implement it here.
 #
 # What it does check is mechanical, and independent of any review: that the PR
-# is an open, same-repository Dependabot PR targeting main, and that it
-# approves and pushes the exact commit whose checks passed rather than wherever
-# the branch has moved to since.
+# is an open, same-repository Dependabot PR targeting main, that every required
+# status check succeeded on the commit it is about to push, and that it
+# approves and pushes that exact commit rather than wherever the branch has
+# moved to since.
 #
 # main's ruleset (id 17334798) requires linear history and signed commits;
 # a direct fast-forward push of an already-signed commit satisfies both. The
-# push goes through the admin bypass, so main's required status checks do not
-# gate it. Review the PR before running this.
+# push goes through the admin bypass, so the ruleset's required status checks
+# do not gate it, and scripts/check_required_checks.sh does instead. It does
+# not use `gh pr checks`, which exits 0 for cancelled and skipped checks.
+# Review the PR before running this.
 #
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly CHECK_SCRIPT="${SCRIPT_DIR}/check_required_checks.sh"
 
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 
@@ -45,7 +51,11 @@ PR_NUMBERS=("$@")
 
 REBASE_TIMEOUT=300 # seconds to wait for dependabot's rebase push
 REBASE_POLL=10     # seconds between polls
-CHECKS_TIMEOUT=120 # seconds to wait for CI runs to be registered after a push
+# Seconds to wait for every required check to finish on the pushed commit. CI
+# takes about ten minutes, and a check that has not reported yet counts as
+# unfinished.
+CHECKS_TIMEOUT="${CHECKS_TIMEOUT:-1800}"
+CHECKS_POLL="${CHECKS_POLL:-30}" # seconds between polls of the checks
 DEPENDABOT_ID=49699333
 
 for pr in "${PR_NUMBERS[@]}"; do
@@ -105,21 +115,23 @@ for pr in "${PR_NUMBERS[@]}"; do
   fi
   echo "  head at ${after_sha:0:7}, waiting on required checks..."
 
-  # Right after a push, CI runs may not be registered yet, and
-  # `gh pr checks --watch` fails immediately with "no checks reported".
+  # Ask about the commit, never the PR: a PR's checks follow its head, which
+  # can move away from after_sha and back. Exit 2 means checks are still
+  # running or have not reported yet, so ask again; any other failure is final.
   elapsed=0
-  until gh pr checks "${pr}" --repo "${REPO}" --required >/dev/null 2>&1 ||
-    [[ "$(gh pr checks "${pr}" --repo "${REPO}" --required 2>&1)" != *"no checks reported"* ]]; do
-    if (( elapsed >= CHECKS_TIMEOUT )); then
-      echo "  no checks appeared within ${CHECKS_TIMEOUT}s"
+  while true; do
+    checks_status=0
+    verdicts=$("${CHECK_SCRIPT}" "${REPO}" "${after_sha}" main 2>&1) || checks_status=$?
+    if (( checks_status != 2 || elapsed >= CHECKS_TIMEOUT )); then
       break
     fi
-    sleep "${REBASE_POLL}"
-    elapsed=$((elapsed + REBASE_POLL))
+    sleep "${CHECKS_POLL}"
+    elapsed=$((elapsed + CHECKS_POLL))
   done
+  printf '    %s\n' "${verdicts//$'\n'/$'\n'    }"
 
-  if ! gh pr checks "${pr}" --repo "${REPO}" --required --watch; then
-    echo "  skipping PR #${pr}: required checks not passing"
+  if (( checks_status != 0 )); then
+    echo "  skipping PR #${pr}: required checks have not all succeeded on ${after_sha:0:7}"
     continue
   fi
 
@@ -129,17 +141,17 @@ for pr in "${PR_NUMBERS[@]}"; do
     continue
   fi
 
-  # Approve and push the commit whose checks passed, not wherever the branch
-  # points now.
-  gh api --method POST "repos/${REPO}/pulls/${pr}/reviews" \
-    -f commit_id="${after_sha}" -f event=APPROVE --silent
-
   git fetch origin -- main
 
   if ! git merge-base --is-ancestor origin/main "${after_sha}"; then
     echo "  skipping PR #${pr}: ${after_sha:0:7} is not a fast-forward of main"
     continue
   fi
+
+  # Approve and push the commit whose checks passed, not wherever the branch
+  # points now.
+  gh api --method POST "repos/${REPO}/pulls/${pr}/reviews" \
+    -f commit_id="${after_sha}" -f event=APPROVE --silent
 
   git push origin "${after_sha}:refs/heads/main"
   echo "  merged."

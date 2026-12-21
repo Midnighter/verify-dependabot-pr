@@ -26,7 +26,7 @@
 # request because it fails would turn this check into a tautology.
 #
 # Needs a built dist/ (npm run build) and GH_TOKEN with read access to this
-# repository's contents and pull requests.
+# repository's contents, pull requests and checks.
 #
 #   scripts/verify_live_prs.sh
 #
@@ -134,6 +134,24 @@ fi
 echo "Merged Dependabot PRs, which must verify:"
 for pr in "${verified_prs[@]}"; do
   check_pr "${pr}" true
+done
+
+# The merge script pushes to main through the admin bypass, so
+# scripts/check_required_checks.sh alone decides whether main's required checks
+# passed. These PRs were merged, so each head's required checks must read as
+# passed. That catches the response shape or the required list changing under
+# the script, which its stubbed tests cannot. It cannot show that a cancelled
+# check is refused; only the stubbed tests can.
+echo "Merged Dependabot PRs whose required checks must read as passed:"
+for pr in "${verified_prs[@]}"; do
+  head=$(gh api "repos/${REPO}/pulls/${pr}" --jq .head.sha)
+  if verdicts=$(scripts/check_required_checks.sh "${REPO}" "${head}" main 2>&1); then
+    printf 'ok    PR #%-4s %s\n' "${pr}" "${head:0:7}"
+  else
+    printf 'FAIL  PR #%-4s %s\n' "${pr}" "${head:0:7}"
+    printf '        %s\n' "${verdicts//$'\n'/$'\n'        }"
+    failed=1
+  fi
 done
 
 echo "A PR a person opened, which must not verify:"

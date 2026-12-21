@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which always runs, and `src/main.ts` only exports `run` for the tests. A new
   test runs the built bundle with `JEST_WORKER_ID` set and expects the checks
   to run.
+- The merge script `scripts/merge_dependabot_prs.sh` no longer trusts the exit
+  status of `gh pr checks` before it pushes to `main` through the admin bypass.
+  That command exits 0 when required checks were cancelled or skipped, and
+  `--required` filters what a pull request reports rather than listing what
+  the rules require. The new `scripts/check_required_checks.sh` reads the
+  required checks from `main`'s rules and the check runs of the exact commit
+  being pushed. It accepts only `success`, plus the `neutral` conclusion of
+  code scanning's `CodeQL` check, and refuses cancelled, skipped, missing,
+  still-running and wrong-app results.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

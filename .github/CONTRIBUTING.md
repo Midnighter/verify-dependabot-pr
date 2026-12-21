@@ -163,18 +163,31 @@ rather than to re-implement it.
 
 What the script does check is mechanical, and holds whether or not a pull
 request was reviewed: that it is an open, same-repository Dependabot pull
-request targeting `main`, and that it approves and pushes the exact commit whose
-checks passed rather than wherever the branch has moved to since. That matters
-because the push goes through the admin bypass, so `main`'s required status
-checks do not gate it.
+request targeting `main`, that every status check `main`'s rules require
+succeeded on the commit, and that it approves and pushes that exact commit
+rather than wherever the branch has moved to since. The push goes through the
+admin bypass, so the ruleset's required status checks do not gate it. The script
+does, through `scripts/check_required_checks.sh`, which reads the required
+checks from `main`'s rules and the check runs of the commit itself. It accepts
+only `success`, plus the `neutral` conclusion of code scanning's `CodeQL` check,
+which GitHub posts on most Dependabot pull requests. It refuses cancelled,
+skipped, missing and still-running checks, and checks from the wrong app. It
+does not use `gh pr checks`, which exits 0 when checks were cancelled or
+skipped, and whose `--required` flag filters what a pull request reports instead
+of listing what the rules require.
 
 `scripts/verify_merge_script.sh` covers those decisions, running the script
 against crafted pull requests with `gh` and `git` stubbed, so it needs no token
-and can push nothing:
+and can push nothing. The stub answers the rules and check-run requests with
+fixtures, so the check script itself runs unstubbed:
 
 ```bash
 npm run test:merge-script
 ```
+
+The `live` job also runs the check script against the heads of recently merged
+Dependabot pull requests, which must read as passed. That is the only place its
+requests meet GitHub's real responses.
 
 Add a case when you add a guard. The most valuable ones are those where the
 script would push something other than the commit it checked.
