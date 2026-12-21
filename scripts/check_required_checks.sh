@@ -27,7 +27,9 @@
 # commit, not for a pull request whose head can move. A required check counts
 # only when a check run of that name from the app the rules name succeeded:
 # another app can use the same name. When a check ran more than once on the
-# commit, the newest run decides, as it does for GitHub.
+# commit, the newest run decides, as it does for GitHub. Run IDs only grow, so
+# the newest is the highest ID. Start times would not do: a queued rerun has
+# none yet, and would sort before the older run it replaces.
 #
 # A check counts only when it concluded success, with one exception. GitHub's
 # code scanning check, "CodeQL" from the github-advanced-security app, concludes
@@ -69,7 +71,7 @@ verdicts=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=1
     | $required[]
     | . as $req
     | ([$runs[] | select(.name == $req.context and .app.id == $req.integration_id)]
-        | sort_by([.started_at, .id]) | last) as $run
+        | sort_by(.id) | last) as $run
     | if $run == null then "pending\t\($req.context)\tno run reported"
       elif $run.status != "completed" then "pending\t\($req.context)\t\($run.status)"
       elif $run.conclusion == "success" then "pass\t\($req.context)\tsuccess"

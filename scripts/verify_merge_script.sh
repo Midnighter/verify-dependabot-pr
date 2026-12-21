@@ -148,10 +148,11 @@ check_runs_with() { # check name, jq assignment
   check_runs_page "map(if .name == \"$1\" then $2 else . end)"
 }
 
-# An extra run of one check, started at the time given, as a rerun would be.
-check_runs_rerun() { # check name, conclusion, start time
+# An extra run of one check with the ID given, as a rerun would be. A higher ID
+# than the original's makes it the newer run, a lower one the older.
+check_runs_rerun() { # check name, conclusion, run ID
   check_runs_page ". + [map(select(.name == \"$1\"))[0]
-    | .id = 100 | .conclusion = \"$2\" | .started_at = \"$3\"]"
+    | .id = $3 | .conclusion = \"$2\"]"
 }
 
 # By default every required check succeeded, so a case varies one thing.
@@ -218,7 +219,7 @@ case_runs "code scanning concluded neutral" merge \
   "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"')"
 case_runs "a cancelled run that a newer run replaced" merge \
   "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 2026-12-17T09:00:00Z)"
+  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 0)"
 case_runs "the required checks spread over two pages" merge \
   "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_page '.[:3]')
@@ -248,7 +249,12 @@ case_runs "code scanning neutral from a different app" skip \
   "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.app.id = 99 | .conclusion = "neutral"')"
 case_runs "a newer run of a check was cancelled" skip \
   "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 2026-12-17T11:00:00Z)"
+  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 100)"
+# A run that is queued has no start time yet, and must still count as the newest.
+case_runs "a rerun is queued behind a succeeded run" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_page '. + [map(select(.name == "checks / ci (24)"))[0]
+    | .id = 100 | .status = "queued" | .conclusion = null | .started_at = null]')"
 case_runs "the rules list no required checks" skip \
   "$(genuine_pull_request)" env 'RULES_JSON=[{"type":"deletion"}]'
 case_runs "a required check without an integration ID" skip \
