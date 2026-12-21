@@ -16,6 +16,7 @@ jobs:
     # Must cover every permission the called workflow's jobs ask for: a job
     # that asks for more than this fails the whole run before it starts.
     permissions:
+      actions: read
       checks: read
       contents: read
       pull-requests: read

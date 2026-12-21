@@ -172,7 +172,13 @@ checks from `main`'s rules and the check runs of the commit itself. It accepts
 only `success`, plus the `neutral` conclusion of code scanning's `CodeQL` check
 when its title is "N configurations not found", which GitHub posts on most
 Dependabot pull requests. It refuses cancelled,
-skipped, missing and still-running checks, and checks from the wrong app. It
+skipped, missing and still-running checks, and checks from the wrong app. A check
+from GitHub Actions counts only when it is a job of a pull request workflow run
+for that commit, from the workflow file the script's table lists for it, because
+any workflow whose token can write checks can post a check run under a required
+check's name. A required check from Actions that the table does not list fails,
+so add it there when you add the check to the ruleset. The script cannot see a
+branch that edits the workflow file itself; reading the diff covers that. It
 does not use `gh pr checks`, which exits 0 when checks were cancelled or
 skipped, and whose `--required` flag filters what a pull request reports instead
 of listing what the rules require.

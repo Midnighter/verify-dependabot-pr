@@ -12,7 +12,8 @@
 #
 #   0  every required check succeeded
 #   1  a required check ended in anything but success: failure, cancelled,
-#      skipped, neutral, timed out, action required
+#      skipped, neutral, timed out, action required; or it is a GitHub Actions
+#      check that the table below lists no workflow for
 #   2  nothing has failed, but a required check is still running or has not
 #      reported yet; asking again later can change the answer
 #   3  it could not tell, because the rules list no required checks, or one
@@ -26,7 +27,23 @@
 # So this reads the required list from the rules and the results for the exact
 # commit, not for a pull request whose head can move. A required check counts
 # only when a check run of that name from the app the rules name succeeded:
-# another app can use the same name. When a check ran more than once on the
+# another app can use the same name.
+#
+# Naming the app is not enough for GitHub Actions. Any workflow whose token has
+# `checks: write` can post a check run as GitHub Actions under any name, and
+# since the newest run decides, a forged success would override a real failure.
+# So a check from Actions counts only when its run is a job of a workflow run
+# for this commit from the workflow file below, on a pull request: a job's ID is
+# its check run's ID, and a run posted through the checks API is no job. A run
+# that is not bound that way is ignored, as if it had not been posted.
+#
+# That binds a check to a workflow file, not to what the file holds. A branch
+# that edits ci.yml itself decides what the job reports, and this cannot see
+# that: reading the diff before running the merge script does. The table is
+# kept here by hand. A required check from Actions that is missing from it
+# fails, with a message saying so, until someone adds it.
+#
+# When a check ran more than once on the
 # commit, the newest run decides, as it does for GitHub. Run IDs only grow, so
 # the newest is the highest ID. Start times would not do: a queued rerun has
 # none yet, and would sort before the older run it replaces.
@@ -54,6 +71,15 @@ branch=${3:-main}
 
 # The github-advanced-security app, which produces the "CodeQL" check.
 readonly CODE_SCANNING_APP_ID=57789
+readonly ACTIONS_APP_ID=15368
+
+# The workflow file that produces each required check from GitHub Actions: a
+# regular expression for the check's name, and the file's path.
+readonly EXPECTED_WORKFLOWS='[
+  ["^zizmor$", ".github/workflows/zizmor.yml"],
+  ["^dependency-review$", ".github/workflows/dependency-review.yml"],
+  ["^checks / ", ".github/workflows/ci.yml"]
+]'
 
 required=$(gh api "repos/${repo}/rules/branches/${branch}" \
   --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | unique')
@@ -64,16 +90,40 @@ if ! jq --exit-status 'length > 0 and all(.[]; (.integration_id | type) == "numb
   exit 3
 fi
 
+# The jobs of every listed workflow's pull request run on this commit, as
+# {id, path}. All attempts count: the newest check run decides below.
 # --paginate prints one JSON document per page, which --slurp reads as a list.
+jobs='[]'
+while read -r run_id run_path; do
+  more=$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?filter=all&per_page=100" |
+    jq --compact-output --slurp --arg path "${run_path}" '[.[].jobs[] | {id, path: $path}]')
+  jobs=$(jq --compact-output --argjson more "${more}" '. + $more' <<<"${jobs}")
+done < <(gh api --paginate "repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100" |
+  jq --raw-output --slurp --arg sha "${sha}" --argjson expected "${EXPECTED_WORKFLOWS}" '
+    [.[].workflow_runs[]
+      | select(.head_sha == $sha and .event == "pull_request"
+          and (.path as $path | any($expected[]; .[1] == $path)))
+      | "\(.id) \(.path)"] | unique | .[]')
+
 verdicts=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" |
   jq --raw-output --slurp --argjson required "${required}" \
-    --argjson code_scanning_app "${CODE_SCANNING_APP_ID}" '
+    --argjson code_scanning_app "${CODE_SCANNING_APP_ID}" \
+    --argjson actions_app "${ACTIONS_APP_ID}" \
+    --argjson expected "${EXPECTED_WORKFLOWS}" --argjson jobs "${jobs}" '
     [.[].check_runs[]] as $runs
     | $required[]
     | . as $req
-    | ([$runs[] | select(.name == $req.context and .app.id == $req.integration_id)]
-        | sort_by(.id) | last) as $run
-    | if $run == null then "pending\t\($req.context)\tno run reported"
+    | [$runs[] | select(.name == $req.context and .app.id == $req.integration_id)] as $named
+    | ([$expected[] | select(.[0] as $re | $req.context | test($re))][0] | .[1]) as $path
+    | (if $req.integration_id != $actions_app then $named
+       else [$named[] | select(.id as $id | any($jobs[]; .id == $id and .path == $path))]
+       end) as $candidates
+    | ($candidates | sort_by(.id) | last) as $run
+    | if $req.integration_id == $actions_app and $path == null and ($named | length) > 0
+        then "fail\t\($req.context)\tno workflow is listed for this check in check_required_checks.sh"
+      elif $run == null and ($named | length) > 0 and $path != null
+        then "pending\t\($req.context)\tno run reported from \($path)"
+      elif $run == null then "pending\t\($req.context)\tno run reported"
       elif $run.status != "completed" then "pending\t\($req.context)\t\($run.status)"
       elif $run.conclusion == "success" then "pass\t\($req.context)\tsuccess"
       elif $run.conclusion == "neutral" and $req.context == "CodeQL"

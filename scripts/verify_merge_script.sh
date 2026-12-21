@@ -48,14 +48,20 @@ PATH="${work}/bin:${PATH}"
 # decides nothing about checks (see below), and PR_VIEW_SHA what the PR's head
 # is by the time the script re-reads it. RULES_JSON is what main's rules
 # endpoint returns, and CHECK_RUNS_JSON what the check-runs endpoint returns,
-# one JSON document per page. Everything that would change state succeeds
-# silently.
+# one JSON document per page. WORKFLOW_RUNS_JSON is what the endpoint listing a
+# commit's workflow runs returns, and JOBS_JSON the jobs of each run by run ID.
+# Everything that would change state succeeds silently.
 cat >"${work}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"repo view"*) echo "Midnighter/verify-dependabot-pr"; exit 0 ;;
   *"pr checks"*) echo "gh pr checks must not gate the push" >&2; exit 99 ;;
   *"check-runs"*) printf '%s\n' "${CHECK_RUNS_JSON}"; exit 0 ;;
+  *"actions/runs?"*) printf '%s\n' "${WORKFLOW_RUNS_JSON}"; exit 0 ;;
+  *"actions/runs/"*"/jobs"*)
+    [[ "$*" =~ actions/runs/([0-9]+)/jobs ]]
+    printf '%s' "${JOBS_JSON}" | jq --compact-output --arg id "${BASH_REMATCH[1]}" '.[$id]'
+    exit 0 ;;
   *"pr comment"* | *"--method POST"*) exit 0 ;;
   *"pr view"*) echo "${PR_VIEW_SHA:-${HEAD_SHA}}"; exit 0 ;;
 esac
@@ -155,10 +161,32 @@ check_runs_rerun() { # check name, conclusion, run ID
     | .id = $3 | .conclusion = \"$2\"]"
 }
 
+# The workflow runs of the commit's pull request, which hold the jobs behind
+# the checks from GitHub Actions: CI for the four "checks / " jobs, and one run
+# each for zizmor and dependency-review. The filter given applies to the list
+# of runs.
+workflow_runs_page() { # jq filter
+  jq --null-input --compact-output --arg sha "${HEAD_SHA}" "{ workflow_runs: ([
+      { id: 1001, path: \".github/workflows/ci.yml\" },
+      { id: 1002, path: \".github/workflows/zizmor.yml\" },
+      { id: 1003, path: \".github/workflows/dependency-review.yml\" }]
+    | map(. + { event: \"pull_request\", head_sha: \$sha })
+    | ${1:-.}) }"
+}
+
+# The jobs of those runs. A job's ID is its check run's ID, which check_runs_page
+# numbers from 1 in the order of the required checks: zizmor is 1,
+# dependency-review 2, the four "checks / " jobs 4 to 7, and CodeQL, which is no
+# workflow job, 3. ID 100 is a rerun of a CI job, as check_runs_rerun makes.
+readonly JOBS='{ "1001": { "jobs": [{ "id": 4 }, { "id": 5 }, { "id": 6 }, { "id": 7 }, { "id": 100 }] },
+  "1002": { "jobs": [{ "id": 1 }] }, "1003": { "jobs": [{ "id": 2 }] } }'
+
 # By default every required check succeeded, so a case varies one thing.
 RULES_JSON="$(rules_json)"
 CHECK_RUNS_JSON="$(check_runs_page)"
-export RULES_JSON CHECK_RUNS_JSON
+WORKFLOW_RUNS_JSON="$(workflow_runs_page)"
+JOBS_JSON="$(jq --compact-output . <<<"${JOBS}")"
+export RULES_JSON CHECK_RUNS_JSON WORKFLOW_RUNS_JSON JOBS_JSON
 
 failed=0
 
@@ -265,6 +293,32 @@ case_runs "a rerun is queued behind a succeeded run" skip \
   "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
   "CHECK_RUNS_JSON=$(check_runs_page '. + [map(select(.name == "checks / ci (24)"))[0]
     | .id = 100 | .status = "queued" | .conclusion = null | .started_at = null]')"
+
+# Any workflow whose token has `checks: write` can post a check run under a
+# required check's name, as GitHub Actions. It is no job of any workflow run.
+forged='{ id: 200, name: "checks / ci (24)", app: { id: 15368 }, status: "completed",
+  conclusion: "success", started_at: "2026-12-17T10:00:00Z" }'
+case_runs "a forged success beside a failed required check" skip \
+  "$(genuine_pull_request)" env \
+  "CHECK_RUNS_JSON=$(check_runs_page "map(if .name == \"checks / ci (24)\" then .conclusion = \"failure\" else . end)
+    | . + [${forged}]")"
+case_runs "a forged success where the check never ran" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON=$(check_runs_page "map(select(.name != \"checks / ci (24)\")) | . + [${forged}]")"
+case_runs "a check from a workflow the table does not name" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .path = ".github/workflows/other.yml" else . end)')"
+case_runs "a check from a workflow run of another event" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .event = "push" else . end)')"
+case_runs "a check from a workflow run of another commit" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page "map(if .id == 1001 then .head_sha = \"${OTHER_SHA}\" else . end)")"
+case_runs "a required check from Actions that no workflow is listed for" skip \
+  "$(genuine_pull_request)" env \
+  "RULES_JSON=$(rules_json | jq --compact-output '(.[1].parameters.required_status_checks) += [{ context: "extra", integration_id: 15368 }]')" \
+  "CHECK_RUNS_JSON=$(check_runs_page '. + [{ id: 8, name: "extra", app: { id: 15368 },
+    status: "completed", conclusion: "success", started_at: "2026-12-17T10:00:00Z" }]')"
 case_runs "the rules list no required checks" skip \
   "$(genuine_pull_request)" env 'RULES_JSON=[{"type":"deletion"}]'
 case_runs "a required check without an integration ID" skip \
