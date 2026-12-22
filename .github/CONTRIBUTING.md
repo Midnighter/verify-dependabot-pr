@@ -141,18 +141,20 @@ The `live` job in `.github/workflows/checks.yml` runs it on every push and pull
 request. Add an anchor when a rule starts depending on something no fixture
 models, such as the shape of a real commit message.
 
-### The merge script
+### Reviewing and merging Dependabot pull requests
 
-`scripts/merge_dependabot_prs.sh` fast-forwards `main` onto Dependabot pull
-requests you have reviewed, so that Dependabot's own signed commits land
-unchanged. It is a convenience for merging several at once, not a gate.
+`scripts/dependabot_prs.sh` fast-forwards `main` onto Dependabot pull requests
+you have reviewed, so that Dependabot's own signed commits land unchanged. That
+push goes through the admin bypass, which skips the ruleset's required status
+checks, so the script is the gate for it: it pushes only the change you
+reviewed, and only when those checks passed.
 
-It takes the commit you reviewed, not only the pull request number:
+`merge` takes the commit you reviewed, not only the pull request number:
 
 ```bash
-# Prints the diff and the <PR number>:<SHA> argument for that commit.
-scripts/merge_dependabot_prs.sh review 41
-scripts/merge_dependabot_prs.sh 41:<reviewed SHA> 42:<reviewed SHA>
+# Prints the diff and the merge command for that commit.
+scripts/dependabot_prs.sh review 41
+scripts/dependabot_prs.sh merge 41:<reviewed SHA> 42:<reviewed SHA>
 ```
 
 The SHA is the full 40-character one. The head it approves and pushes must carry

@@ -3,11 +3,11 @@
 # Fast-forwards main onto Dependabot PRs you have reviewed, one at a time, so
 # that dependabot's own signed commits land unchanged.
 #
-#   scripts/merge_dependabot_prs.sh review <PR number>
-#   scripts/merge_dependabot_prs.sh <PR number>:<reviewed SHA> [...]
+#   scripts/dependabot_prs.sh review <PR number>
+#   scripts/dependabot_prs.sh merge <PR number>:<reviewed SHA> [...]
 #
-# "review" prints the diff of the PR's head and the <PR number>:<SHA> argument
-# for exactly that commit, and changes nothing on GitHub. To merge, the script:
+# "review" prints the diff of the PR's head and the "merge" command for exactly
+# that commit, and changes nothing on GitHub. "merge" does this for each PR:
 #
 #   1. Comments "@dependabot rebase" on the PR if its branch is behind main, so
 #      dependabot rebases and re-signs the commit itself.
@@ -63,21 +63,25 @@ readonly CHECK_SCRIPT="${SCRIPT_DIR}/check_required_checks.sh"
 
 usage() {
   echo "Usage: $0 review <PR number>" >&2
-  echo "       $0 <PR number>:<reviewed SHA> [<PR number>:<reviewed SHA> ...]" >&2
+  echo "       $0 merge <PR number>:<reviewed SHA> [<PR number>:<reviewed SHA> ...]" >&2
   echo "A reviewed SHA is the full 40-character commit SHA." >&2
   exit 2
 }
 
 # Every argument is checked before anything happens, so a typo in the last one
 # does not leave the batch half merged.
-if [[ "${1:-}" == review ]]; then
-  [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || usage
-else
-  [[ $# -gt 0 ]] || usage
-  for arg in "$@"; do
-    [[ "${arg}" =~ ^[0-9]+:[0-9a-f]{40}$ ]] || usage
-  done
-fi
+[[ $# -ge 2 ]] || usage
+readonly COMMAND=$1
+shift
+case "${COMMAND}" in
+  review) [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || usage ;;
+  merge)
+    for arg in "$@"; do
+      [[ "${arg}" =~ ^[0-9]+:[0-9a-f]{40}$ ]] || usage
+    done
+    ;;
+  *) usage ;;
+esac
 
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 
@@ -136,16 +140,16 @@ same_change() { # reviewed SHA, head SHA
     { echo "GitHub does not report its signature as verified"; return 1; }
 }
 
-if [[ "$1" == review ]]; then
-  if ! read_pr "$2"; then
-    echo "PR #$2 is not an open, same-repository Dependabot PR targeting main" >&2
+if [[ "${COMMAND}" == review ]]; then
+  if ! read_pr "$1"; then
+    echo "PR #$1 is not an open, same-repository Dependabot PR targeting main" >&2
     exit 1
   fi
   git fetch origin -- "${branch}" main
   # Name the commit once, so the diff and the argument cannot disagree.
   sha=$(git rev-parse "origin/${branch}")
   git diff "origin/main...${sha}"
-  echo "After reading the diff, merge it with: $0 $2:${sha}"
+  echo "After reading the diff, merge it with: $0 merge $1:${sha}"
   exit 0
 fi
 

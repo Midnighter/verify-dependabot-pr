@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Says whether every status check that a branch's rules require has succeeded
-# on one commit. scripts/merge_dependabot_prs.sh asks this before it pushes
+# on one commit. scripts/dependabot_prs.sh asks this before it pushes
 # through the admin bypass, which skips the rules, so this is the only place the
 # required checks gate that push.
 #

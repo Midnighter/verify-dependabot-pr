@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Runs scripts/merge_dependabot_prs.sh against crafted pull requests and checks
+# Runs scripts/dependabot_prs.sh against crafted pull requests and checks
 # that it merges or skips each one as intended.
 #
-# The merge script keeps no copy of the action's commit rules, so there is
+# The script keeps no copy of the action's commit rules, so there is
 # nothing here about commit authorship. What it does cover is the script's
 # mechanical safety: which pull requests it will touch at all, that it merges
 # only the change that was reviewed, that every status check main's rules
@@ -31,7 +31,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
-readonly MERGE_SCRIPT="${SCRIPT_DIR}/merge_dependabot_prs.sh"
+readonly SCRIPT="${SCRIPT_DIR}/dependabot_prs.sh"
 
 readonly DEPENDABOT_ID=49699333
 readonly BASE_REPO_ID=1260740686
@@ -274,7 +274,7 @@ report() { # name, outcome, wanted, output
   fi
 }
 
-# Runs the merge script for one crafted pull request, with the commit REVIEWED
+# Runs "merge" for one crafted pull request, with the commit REVIEWED
 # as the reviewed one. "merge" means main ended up on the approved head of the
 # branch; "skip" means the script neither approved nor pushed anything.
 #
@@ -302,7 +302,7 @@ case_runs() { # name, merge|skip, PR JSON, env assignments...
   output=$(cd "${work}/clone" &&
     PR_JSON="${pr_json}" WORKFLOW_RUNS_JSON="$(workflow_runs_page . "${head}")" \
       REBASE_TO="${REBASE_TO:-}" MAIN_MOVES_TO="${MAIN_MOVES_TO:-}" \
-      "$@" "${MERGE_SCRIPT}" "42:${REVIEWED_ARG:-${REVIEWED}}" 2>&1)
+      "$@" "${SCRIPT}" merge "42:${REVIEWED_ARG:-${REVIEWED}}" 2>&1)
   main_at_end=$(git -C "${ORIGIN}" rev-parse refs/heads/main)
 
   if [[ "${main_at_end}" == "${head}" ]] && grep -q -- "commit_id=${head} " "${CALLS}"; then
@@ -322,7 +322,7 @@ case_runs() { # name, merge|skip, PR JSON, env assignments...
   report "${name}" "${outcome}" "${want}" "${output}"
 }
 
-# Runs the merge script with arguments it must refuse before it does anything.
+# Runs the script with arguments it must refuse before it does anything.
 refuses() { # name, arguments...
   local name=$1
   shift
@@ -330,7 +330,7 @@ refuses() { # name, arguments...
 
   new_clone
   output=$(cd "${work}/clone" &&
-    PR_JSON="$(genuine_pull_request)" "${MERGE_SCRIPT}" "$@" 2>&1) || status=$?
+    PR_JSON="$(genuine_pull_request)" "${SCRIPT}" "$@" 2>&1) || status=$?
   outcome="exit ${status}"
   if [[ -s "${CALLS}" || "$(git -C "${ORIGIN}" rev-parse refs/heads/main)" != "${MAIN}" ]]; then
     outcome="${outcome} after acting"
@@ -503,24 +503,28 @@ SAYS="cannot fetch the reviewed commit" QUIET=1 REVIEWED_ARG="${OTHER_SHA}" \
 
 echo "Arguments it must refuse before touching any PR:"
 refuses "no argument"
-refuses "a PR number without a SHA" 42
-refuses "a short SHA" "42:${REVIEWED:0:7}"
-refuses "a SHA one character too long" "42:${REVIEWED}a"
-refuses "a bad argument after a good one" "42:${REVIEWED}" 43
+refuses "a PR and SHA without a command" "42:${REVIEWED}"
+refuses "two PRs and SHAs without a command" "42:${REVIEWED}" "43:${REVIEWED}"
+refuses "an unknown command" land "42:${REVIEWED}"
+refuses "merge without a PR" merge
+refuses "a PR number without a SHA" merge 42
+refuses "a short SHA" merge "42:${REVIEWED:0:7}"
+refuses "a SHA one character too long" merge "42:${REVIEWED}a"
+refuses "a bad argument after a good one" merge "42:${REVIEWED}" 43
 refuses "review without a PR number" review
 
 echo "The review mode:"
 # It must show the branch's own change, not what main gained since, and name
 # the commit it showed.
 MAIN_SHA="${MOVED_MAIN}" new_clone
-output=$(cd "${work}/clone" && PR_JSON="$(genuine_pull_request)" "${MERGE_SCRIPT}" review 42 2>&1)
+output=$(cd "${work}/clone" && PR_JSON="$(genuine_pull_request)" "${SCRIPT}" review 42 2>&1)
 status=$?
 if [[ ${status} -eq 0 && "${output}" == *"+bravo 2"* && "${output}" != *"-foxtrot"* &&
-  "${output}" == *" 42:${REVIEWED}"* && ! -s "${CALLS}" ]]; then
+  "${output}" == *" merge 42:${REVIEWED}"* && ! -s "${CALLS}" ]]; then
   outcome=shown
 else
   outcome="exit ${status}"
 fi
-report "it prints the diff and the argument that merges it" "${outcome}" shown "${output}"
+report "it prints the diff and the command that merges it" "${outcome}" shown "${output}"
 
 exit "${failed}"
