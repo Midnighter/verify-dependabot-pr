@@ -115,7 +115,10 @@ Tests live under `tests/` and use [Jest](https://jestjs.io/) with `ts-jest`.
 Fixture data (mock API responses) is stored under `__fixtures__/`. The `unit`
 project tests `verifyPolicy` and the API client directly; the `acceptance`
 project drives the whole action through Gherkin scenarios in
-`tests/acceptance/features/`.
+`tests/acceptance/features/`; the `bundle` project builds the action and runs
+the built file; and the `scripts` project tests the merge script's
+[required-check rules](#reviewing-and-merging-dependabot-pull-requests), for
+which it needs `jq` on your `PATH`.
 
 ```bash
 npm test
@@ -125,12 +128,12 @@ Coverage is collected automatically. Aim to keep branch coverage high for any
 new code paths, particularly around error handling and edge cases in API
 responses.
 
-Both projects mock the GitHub API, so they confirm the policy matches our model
-of GitHub rather than GitHub itself. `scripts/verify_live_prs.sh` closes that
-gap: it runs the built `dist/index.js` against this repository's own pull
-requests and checks the verdict, so it also covers input parsing and the step
-outputs. Merged Dependabot pull requests are the anchors, because an open one
-moves whenever Dependabot rebases it.
+The `unit` and `acceptance` projects mock the GitHub API, so they confirm the
+policy matches our model of GitHub rather than GitHub itself.
+`scripts/verify_live_prs.sh` closes that gap: it runs the built `dist/index.js`
+against this repository's own pull requests and checks the verdict, so it also
+covers input parsing and the step outputs. Merged Dependabot pull requests are
+the anchors, because an open one moves whenever Dependabot rebases it.
 
 ```bash
 npm run build
@@ -208,27 +211,35 @@ when its title is "N configurations not found", which GitHub posts on most
 Dependabot pull requests. It refuses cancelled,
 skipped, missing and still-running checks, and checks from the wrong app. A check
 from GitHub Actions counts only when it is a job of a pull request workflow run
-for that commit, from the workflow file the script's table lists for it, and the
-run lists the pull request being merged, with a base of `main` in this
-repository. Any workflow whose token can write checks can post a check run under
-a required check's name, and a `pull_request` run uses the workflow files of the
-merge commit, so a branch whose `ci.yml` always succeeds could be the base of a
-pull request from the Dependabot branch. A required check from Actions that the
-table does not list fails, so add it there when you add the check to the
-ruleset. A pull request into `main` can still edit the workflow file itself and
-decide what its job reports, which the script cannot see, so read the diff of
-the pull request, workflow files included, before you run it. If GitHub does
-not answer one of the script's requests, it stops at once instead of waiting for
-checks. It
-does not use `gh pr checks`, which exits 0 when checks were cancelled or
-skipped, and whose `--required` flag filters what a pull request reports instead
-of listing what the rules require.
+for that commit, from the workflow file that
+`scripts/required_checks/workflows.json` lists for it, and the run lists the
+pull request being merged, with a base of `main` in this repository. Any
+workflow whose token can write checks can post a check run under a required
+check's name, and a `pull_request` run uses the workflow files of the merge
+commit, so a branch whose `ci.yml` always succeeds could be the base of a pull
+request from the Dependabot branch. A required check from Actions that
+`workflows.json` does not list fails, so when you add a check to the ruleset,
+add it there too unless a pattern already matches its name. A pull request into
+`main` can still edit the workflow file itself and decide what its job reports,
+which the script cannot see, so read the diff of the pull request, workflow
+files included, before you run it. If GitHub does not answer one of the script's
+requests, it stops at once instead of waiting for checks. It does not use `gh pr
+checks`, which exits 0 when checks were cancelled or skipped, and whose
+`--required` flag filters what a pull request reports instead of listing what
+the rules require.
 
-`scripts/verify_merge_script.sh` covers those decisions, running the script
-against crafted pull requests with `gh` stubbed and a temporary bare repository
-as `origin`, so it needs no token and can push nothing to GitHub. The stub
-answers the rules and check-run requests with
-fixtures, so the check script itself runs unstubbed:
+The rules that pick the workflow runs and judge each required check are the jq
+programs in `scripts/required_checks/`, and Jest tests them on plain JSON in
+`tests/scripts/required_checks.test.ts`, with the arguments the check script
+passes. Test a new rule there: change one thing from the baseline where every
+required check passed, and write the expected lines by hand from the rule, never
+from the program's output.
+
+`scripts/verify_merge_script.sh` covers the scripts' wiring and the merge flow,
+running the merge script against crafted pull requests with `gh` stubbed and a
+temporary bare repository as `origin`, so it needs no token and can push nothing
+to GitHub. The stub answers the check script's requests with fixtures, so that
+script runs unstubbed:
 
 ```bash
 npm run test:merge-script
@@ -238,15 +249,15 @@ The `live` job also runs the check script against the heads of recently merged
 Dependabot pull requests, which must read as passed. That is the only place its
 requests meet GitHub's real responses. GitHub lists no pull request on the runs
 of a merged one, so there it skips the check that a run belongs to a pull request
-into `main`; only the stubbed cases cover that. A required check that none of
-those pull requests ran, because it was added to the ruleset since, is skipped with a note,
-so adding a required check does not fail the `live` job, which is itself
-required. Any other verdict on any of them fails it, including "no run reported
-from" a workflow file, which means the job binding is broken.
+into `main`; only the Jest and stubbed cases cover that. A required check that
+none of those pull requests ran, because it was added to the ruleset since, is
+skipped with a note, so adding a required check does not fail the `live` job,
+which is itself required. Any other verdict on any of them fails it, including
+"no run reported from" a workflow file, which means the job binding is broken.
 
-Add a case when you add a guard. The most valuable ones are those where the
-script would push something other than the change that was reviewed and
-checked.
+Add a case to the harness when you add a guard to the merge flow. The most
+valuable ones are those where the script would push something other than the
+change that was reviewed and checked.
 
 ## Code style
 
@@ -342,8 +353,8 @@ The job is not a required check: a release that fails verification would
 otherwise block every pull request, the one that fixes the README included. It
 still fails visibly on pull requests and on `main`. The release workflow skips
 it, so it cannot stop the next release. To make it block merges, add
-`checks / release` to the `main` ruleset's required checks and to the table in
-`scripts/check_required_checks.sh`.
+`checks / release` to the `main` ruleset's required checks; the `checks / `
+pattern in `scripts/required_checks/workflows.json` already covers it.
 
 There is no major version tag such as `1`, because a tag that moves can point
 consumers at new code without their workflow changing. Consumers reference a

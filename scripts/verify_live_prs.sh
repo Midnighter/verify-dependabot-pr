@@ -140,12 +140,14 @@ done
 # scripts/check_required_checks.sh alone decides whether main's required checks
 # passed. These PRs were merged, so each head's required checks must read as
 # passed. That catches the response shape or the required list changing under
-# the script, which its stubbed tests cannot. It cannot show that a cancelled
-# check is refused; only the stubbed tests can.
+# the script, which neither the Jest tests of its rules nor the merge script's
+# stubbed tests can. It cannot show that a cancelled check is refused; only
+# those tests can.
 #
 # The gate gets "merged" instead of a PR number. GitHub lists no pull request
 # on the workflow runs of a merged one, so the check that a run belongs to a
-# pull request into main cannot be made here; the stubbed tests cover it.
+# pull request into main cannot be made here; the Jest and stubbed tests cover
+# it.
 #
 # The required list is today's, and these heads are older. A check added to the
 # ruleset ran on none of them, so the gate says "no run reported" for it on

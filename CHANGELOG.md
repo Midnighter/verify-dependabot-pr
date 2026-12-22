@@ -83,6 +83,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run these tools no longer use setup-uv's cache, because a cached build of
   actionlint-py would skip the check of its build dependencies.
 
+### Changed
+
+- The rules that `scripts/check_required_checks.sh` applies now live in
+  `scripts/required_checks/`: `runs.jq` picks the workflow runs whose jobs
+  count, `verdicts.jq` judges each required check, and `workflows.json` lists
+  the workflow file behind each check from GitHub Actions. A new `scripts` Jest
+  project tests every rule against those files, so the merge script's harness
+  keeps only the script's wiring and merge flow, and drops from 65 cases to 40.
+  A new harness case shows that the merge script waits on a pending check and
+  merges once it passes; before, no case failed if pending read as failed. A
+  missing `workflows.json` now reads as "cannot tell", and a check missing from
+  the table names `workflows.json`.
+
 ## [0.4.0] - 2026-11-20
 
 ### Security

@@ -21,13 +21,13 @@
 # is where that repository's main ends up, so a change that pushes the wrong
 # commit, or pushes when it should not, is what these cases exist to catch.
 #
-# The stub answers the two REST calls scripts/check_required_checks.sh makes,
-# which the cases below feed with the rules and check runs a real repository
-# could hold, so that script runs unstubbed. `gh pr checks` exits 99: the merge
-# script must not ask it, because the real one exits 0 for cancelled and
-# skipped checks, which no stubbed exit status can show. This file cannot prove
-# the response shapes match GitHub's; the live job runs the same check against
-# the real API.
+# The stub answers the four REST calls scripts/check_required_checks.sh makes,
+# for the rules, workflow runs, jobs and check runs, which the cases below feed
+# with what a real repository could hold, so that script runs unstubbed.
+# `gh pr checks` exits 99: the merge script must not ask it, because the real
+# one exits 0 for cancelled and skipped checks, which no stubbed exit status can
+# show. This file cannot prove the response shapes match GitHub's; the live job
+# runs the same check against the real API.
 #
 #   scripts/verify_merge_script.sh
 #
