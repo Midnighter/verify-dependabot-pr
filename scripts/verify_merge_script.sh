@@ -50,15 +50,19 @@ PATH="${work}/bin:${PATH}"
 # endpoint returns, and CHECK_RUNS_JSON what the check-runs endpoint returns,
 # one JSON document per page. WORKFLOW_RUNS_JSON is what the endpoint listing a
 # commit's workflow runs returns, and JOBS_JSON the jobs of each run by run ID.
-# Everything that would change state succeeds silently.
+# WORKFLOW_RUNS_FAILS and JOBS_FAIL make those requests fail. Everything that would change state succeeds silently.
 cat >"${work}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"repo view"*) echo "Midnighter/verify-dependabot-pr"; exit 0 ;;
   *"pr checks"*) echo "gh pr checks must not gate the push" >&2; exit 99 ;;
   *"check-runs"*) printf '%s\n' "${CHECK_RUNS_JSON}"; exit 0 ;;
-  *"actions/runs?"*) printf '%s\n' "${WORKFLOW_RUNS_JSON}"; exit 0 ;;
+  *"actions/runs?"*)
+    [[ -z "${WORKFLOW_RUNS_FAILS:-}" ]] || { echo "gh: HTTP 403" >&2; exit 1; }
+    printf '%s\n' "${WORKFLOW_RUNS_JSON}"
+    exit 0 ;;
   *"actions/runs/"*"/jobs"*)
+    [[ -z "${JOBS_FAIL:-}" ]] || { echo "gh: HTTP 502" >&2; exit 1; }
     [[ "$*" =~ actions/runs/([0-9]+)/jobs ]]
     printf '%s' "${JOBS_JSON}" | jq --compact-output --arg id "${BASH_REMATCH[1]}" '.[$id]'
     exit 0 ;;
@@ -170,7 +174,9 @@ workflow_runs_page() { # jq filter
       { id: 1001, path: \".github/workflows/ci.yml\" },
       { id: 1002, path: \".github/workflows/zizmor.yml\" },
       { id: 1003, path: \".github/workflows/dependency-review.yml\" }]
-    | map(. + { event: \"pull_request\", head_sha: \$sha })
+    | map(. + { event: \"pull_request\", head_sha: \$sha,
+        pull_requests: [{ number: 42, base: { ref: \"main\",
+          repo: { url: \"https://api.github.com/repos/Midnighter/verify-dependabot-pr\" } } }] })
     | ${1:-.}) }"
 }
 
@@ -314,6 +320,32 @@ case_runs "a check from a workflow run of another event" skip \
 case_runs "a check from a workflow run of another commit" skip \
   "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
   "WORKFLOW_RUNS_JSON=$(workflow_runs_page "map(if .id == 1001 then .head_sha = \"${OTHER_SHA}\" else . end)")"
+# A pull_request run uses the workflow files of the merge commit, so a branch
+# whose ci.yml always succeeds can be the base of a pull request from the
+# Dependabot branch. Its run has this commit as head and the listed path.
+case_runs "a CI run of a pull request into another branch" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].base.ref = "evil" else . end)')"
+case_runs "a CI run of another pull request into main" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].number = 99 else . end)')"
+case_runs "a CI run of a pull request into another repository" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].base.repo.url = "https://api.github.com/repos/evil/fork" else . end)')"
+case_runs "a CI run that lists no pull request" skip \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests = [] else . end)')"
+case_runs "the pull request among several a run lists" merge \
+  "$(genuine_pull_request)" env \
+  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(.pull_requests = [{ number: 7, base: { ref: "main", repo: { url: "x" } } }] + .pull_requests)')"
+
+# A failed request must read as "could not tell" at once, not as checks that
+# have not started, which the script would wait out for CHECKS_TIMEOUT. Such a
+# timeout would hang the case, so the case ending is what it asserts.
+case_runs "the workflow run listing fails" skip \
+  "$(genuine_pull_request)" env WORKFLOW_RUNS_FAILS=1 CHECKS_TIMEOUT=3600 CHECKS_POLL=3600
+case_runs "a run's job listing fails" skip \
+  "$(genuine_pull_request)" env JOBS_FAIL=1 CHECKS_TIMEOUT=3600 CHECKS_POLL=3600
 case_runs "a required check from Actions that no workflow is listed for" skip \
   "$(genuine_pull_request)" env \
   "RULES_JSON=$(rules_json | jq --compact-output '(.[1].parameters.required_status_checks) += [{ context: "extra", integration_id: 15368 }]')" \

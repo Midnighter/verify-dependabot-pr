@@ -27,8 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code scanning's `CodeQL` check when it reports that configurations were not
   found, and refuses cancelled, skipped, missing,
   still-running and wrong-app results. A check from GitHub Actions counts only
-  when it is a job of the workflow file listed for it, so a check run posted
-  through the checks API under a required check's name is ignored.
+  when it is a job of the workflow file listed for it, in a run of the pull
+  request being merged into `main`, so a check run posted through the checks
+  API under a required check's name, or a run of a pull request into another
+  branch, is ignored. When GitHub does not answer a request, the gate stops at
+  once with "cannot tell" instead of waiting for checks.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

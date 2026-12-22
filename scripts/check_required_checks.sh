@@ -5,7 +5,8 @@
 # through the admin bypass, which skips the rules, so this is the only place the
 # required checks gate that push.
 #
-#   scripts/check_required_checks.sh <owner/repo> <sha> [<branch>]
+#   scripts/check_required_checks.sh <owner/repo> <sha> <branch> <PR number>
+#   scripts/check_required_checks.sh <owner/repo> <sha> <branch> merged
 #
 # It prints one line per required check: pass, fail or pending, the check's
 # name, and why. The exit status is the verdict:
@@ -17,7 +18,7 @@
 #   2  nothing has failed, but a required check is still running or has not
 #      reported yet; asking again later can change the answer
 #   3  it could not tell, because the rules list no required checks, or one
-#      without the app that must produce it
+#      without the app that must produce it, or GitHub did not answer a request
 #
 # `gh pr checks` is no stand-in. It exits 0 when checks were cancelled or
 # skipped, because its exit status looks only at failed and pending checks
@@ -33,15 +34,26 @@
 # `checks: write` can post a check run as GitHub Actions under any name, and
 # since the newest run decides, a forged success would override a real failure.
 # So a check from Actions counts only when its run is a job of a workflow run
-# for this commit from the workflow file below, on a pull request: a job's ID is
-# its check run's ID, and a run posted through the checks API is no job. A run
-# that is not bound that way is ignored, as if it had not been posted.
+# for this commit from the workflow file below, on a pull request into the
+# branch: a job's ID is its check run's ID, and a run posted through the checks
+# API is no job. A run that is not bound that way is ignored, as if it had not
+# been posted.
 #
-# That binds a check to a workflow file, not to what the file holds. A branch
-# that edits ci.yml itself decides what the job reports, and this cannot see
-# that: reading the diff before running the merge script does. The table is
-# kept here by hand. A required check from Actions that is missing from it
-# fails, with a message saying so, until someone adds it.
+# The pull request matters because a `pull_request` run uses the workflow files
+# of the merge commit. Someone could push a branch whose ci.yml reports success
+# whatever happens, open a pull request from the Dependabot branch into it, and
+# get a run with this commit as its head and the listed path, but the wrong
+# base. So the run must list the pull request given, and its base must be this
+# repository's branch. The argument "merged" skips that, for the pull requests
+# that were merged already: GitHub lists none for their runs. Only the live job
+# passes it, and only to read history; it must never gate a push.
+#
+# That binds a check to a workflow file in a pull request into the branch, not
+# to what the file holds. A pull request into the branch can edit ci.yml itself
+# and decide what the job reports; this cannot see that, and reading the diff of
+# the pull request, workflow files included, before running the merge script
+# does. The table is kept here by hand. A required check from Actions that is
+# missing from it fails, with a message saying so, until someone adds it.
 #
 # When a check ran more than once on the
 # commit, the newest run decides, as it does for GitHub. Run IDs only grow, so
@@ -61,13 +73,20 @@
 #
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-  echo "Usage: $0 <owner/repo> <sha> [<branch>]" >&2
+if [[ $# -ne 4 || ! "$4" =~ ^([0-9]+|merged)$ ]]; then
+  echo "Usage: $0 <owner/repo> <sha> <branch> <PR number | merged>" >&2
   exit 64
 fi
 repo=$1
 sha=$2
-branch=${3:-main}
+branch=$3
+pr=$4
+
+# Says why it could not read something, and ends with the verdict "cannot tell".
+cannot_read() { # what
+  echo "cannot tell: GitHub did not answer a request for $1" >&2
+  exit 3
+}
 
 # The github-advanced-security app, which produces the "CodeQL" check.
 readonly CODE_SCANNING_APP_ID=57789
@@ -82,7 +101,8 @@ readonly EXPECTED_WORKFLOWS='[
 ]'
 
 required=$(gh api "repos/${repo}/rules/branches/${branch}" \
-  --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | unique')
+  --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | unique') ||
+  cannot_read "the rules of ${branch}"
 
 if ! jq --exit-status 'length > 0 and all(.[]; (.integration_id | type) == "number")' \
   >/dev/null <<<"${required}"; then
@@ -91,22 +111,38 @@ if ! jq --exit-status 'length > 0 and all(.[]; (.integration_id | type) == "numb
 fi
 
 # The jobs of every listed workflow's pull request run on this commit, as
-# {id, path}. All attempts count: the newest check run decides below.
+# {id, path}. All attempts count: the newest check run decides below. Each
+# request is read into a variable first, because a failure inside a process
+# substitution or a pipeline's first command would go unseen and read as no
+# runs, which looks like checks that have not started.
 # --paginate prints one JSON document per page, which --slurp reads as a list.
+workflow_runs=$(gh api --paginate "repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100") ||
+  cannot_read "the workflow runs of ${sha}"
+runs_to_read=$(jq --raw-output --slurp --arg sha "${sha}" --arg pr "${pr}" \
+  --arg branch "${branch}" --arg repo "${repo}" --argjson expected "${EXPECTED_WORKFLOWS}" '
+  [.[].workflow_runs[]
+    | select(.head_sha == $sha and .event == "pull_request"
+        and (.path as $path | any($expected[]; .[1] == $path))
+        and ($pr == "merged"
+          or any(.pull_requests[]?;
+               (.number | tostring) == $pr and .base.ref == $branch
+               and ((.base.repo.url // "") | ascii_downcase | endswith("/repos/" + ($repo | ascii_downcase))))))
+    | "\(.id) \(.path)"] | unique | .[]' <<<"${workflow_runs}") ||
+  cannot_read "the workflow runs of ${sha}, which were not JSON"
+
 jobs='[]'
 while read -r run_id run_path; do
+  [[ -n "${run_id}" ]] || continue
   more=$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?filter=all&per_page=100" |
-    jq --compact-output --slurp --arg path "${run_path}" '[.[].jobs[] | {id, path: $path}]')
+    jq --compact-output --slurp --arg path "${run_path}" '[.[].jobs[] | {id, path: $path}]') ||
+    cannot_read "the jobs of workflow run ${run_id}"
   jobs=$(jq --compact-output --argjson more "${more}" '. + $more' <<<"${jobs}")
-done < <(gh api --paginate "repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100" |
-  jq --raw-output --slurp --arg sha "${sha}" --argjson expected "${EXPECTED_WORKFLOWS}" '
-    [.[].workflow_runs[]
-      | select(.head_sha == $sha and .event == "pull_request"
-          and (.path as $path | any($expected[]; .[1] == $path)))
-      | "\(.id) \(.path)"] | unique | .[]')
+done <<<"${runs_to_read}"
 
-verdicts=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" |
-  jq --raw-output --slurp --argjson required "${required}" \
+check_runs=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100") ||
+  cannot_read "the check runs of ${sha}"
+
+verdicts=$(jq --raw-output --slurp --argjson required "${required}" \
     --argjson code_scanning_app "${CODE_SCANNING_APP_ID}" \
     --argjson actions_app "${ACTIONS_APP_ID}" \
     --argjson expected "${EXPECTED_WORKFLOWS}" --argjson jobs "${jobs}" '
@@ -131,7 +167,7 @@ verdicts=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=1
         and (($run.output.title // "") | test("^[0-9]+ configurations? not found$"))
         then "pass\t\($req.context)\tneutral, \($run.output.title)"
       else "fail\t\($req.context)\t\($run.conclusion)"
-      end')
+      end' <<<"${check_runs}") || cannot_read "the check runs of ${sha}, which were not JSON"
 
 printf '%s\n' "${verdicts}"
 

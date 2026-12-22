@@ -121,7 +121,7 @@ for pr in "${PR_NUMBERS[@]}"; do
   elapsed=0
   while true; do
     checks_status=0
-    verdicts=$("${CHECK_SCRIPT}" "${REPO}" "${after_sha}" main 2>&1) || checks_status=$?
+    verdicts=$("${CHECK_SCRIPT}" "${REPO}" "${after_sha}" main "${pr}" 2>&1) || checks_status=$?
     if (( checks_status != 2 || elapsed >= CHECKS_TIMEOUT )); then
       break
     fi

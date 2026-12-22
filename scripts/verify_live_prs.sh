@@ -143,6 +143,10 @@ done
 # the script, which its stubbed tests cannot. It cannot show that a cancelled
 # check is refused; only the stubbed tests can.
 #
+# The gate gets "merged" instead of a PR number. GitHub lists no pull request
+# on the workflow runs of a merged one, so the check that a run belongs to a
+# pull request into main cannot be made here; the stubbed tests cover it.
+#
 # The required list is today's, and these heads are older. A check added to the
 # ruleset ran on none of them, so the gate says "no run reported" for it on
 # every one. That must not fail this job: it is itself a required check, so
@@ -156,7 +160,7 @@ echo "Merged Dependabot PRs whose required checks must read as passed:"
 declare -A gate_verdicts unreported
 for pr in "${verified_prs[@]}"; do
   head=$(gh api "repos/${REPO}/pulls/${pr}" --jq .head.sha)
-  gate_verdicts[${pr}]=$(scripts/check_required_checks.sh "${REPO}" "${head}" main 2>&1 || true)
+  gate_verdicts[${pr}]=$(scripts/check_required_checks.sh "${REPO}" "${head}" main merged 2>&1 || true)
   while IFS=$'\t' read -r verdict name reason; do
     if [[ "${verdict}" == pending && "${reason}" == "no run reported" ]]; then
       unreported[${name}]=$((${unreported[${name}]:-0} + 1))

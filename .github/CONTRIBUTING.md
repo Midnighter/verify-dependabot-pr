@@ -174,11 +174,18 @@ when its title is "N configurations not found", which GitHub posts on most
 Dependabot pull requests. It refuses cancelled,
 skipped, missing and still-running checks, and checks from the wrong app. A check
 from GitHub Actions counts only when it is a job of a pull request workflow run
-for that commit, from the workflow file the script's table lists for it, because
-any workflow whose token can write checks can post a check run under a required
-check's name. A required check from Actions that the table does not list fails,
-so add it there when you add the check to the ruleset. The script cannot see a
-branch that edits the workflow file itself; reading the diff covers that. It
+for that commit, from the workflow file the script's table lists for it, and the
+run lists the pull request being merged, with a base of `main` in this
+repository. Any workflow whose token can write checks can post a check run under
+a required check's name, and a `pull_request` run uses the workflow files of the
+merge commit, so a branch whose `ci.yml` always succeeds could be the base of a
+pull request from the Dependabot branch. A required check from Actions that the
+table does not list fails, so add it there when you add the check to the
+ruleset. A pull request into `main` can still edit the workflow file itself and
+decide what its job reports, which the script cannot see, so read the diff of
+the pull request, workflow files included, before you run it. If GitHub does
+not answer one of the script's requests, it stops at once instead of waiting for
+checks. It
 does not use `gh pr checks`, which exits 0 when checks were cancelled or
 skipped, and whose `--required` flag filters what a pull request reports instead
 of listing what the rules require.
@@ -194,10 +201,13 @@ npm run test:merge-script
 
 The `live` job also runs the check script against the heads of recently merged
 Dependabot pull requests, which must read as passed. That is the only place its
-requests meet GitHub's real responses. A required check that none of those pull
-requests ran, because it was added to the ruleset since, is skipped with a note,
+requests meet GitHub's real responses. GitHub lists no pull request on the runs
+of a merged one, so there it skips the check that a run belongs to a pull request
+into `main`; only the stubbed cases cover that. A required check that none of
+those pull requests ran, because it was added to the ruleset since, is skipped with a note,
 so adding a required check does not fail the `live` job, which is itself
-required. Any other verdict on any of them fails it.
+required. Any other verdict on any of them fails it, including "no run reported
+from" a workflow file, which means the job binding is broken.
 
 Add a case when you add a guard. The most valuable ones are those where the
 script would push something other than the commit it checked.
