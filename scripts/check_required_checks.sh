@@ -14,7 +14,7 @@
 #   0  every required check succeeded
 #   1  a required check ended in anything but success: failure, cancelled,
 #      skipped, neutral, timed out, action required; or it is a GitHub Actions
-#      check that the table below lists no workflow for
+#      check that required_checks/workflows.json lists no workflow for
 #   2  nothing has failed, but a required check is still running or has not
 #      reported yet; asking again later can change the answer
 #   3  it could not tell, because the rules list no required checks, or one
@@ -26,47 +26,12 @@
 # reports instead of listing what the rules require.
 #
 # So this reads the required list from the rules and the results for the exact
-# commit, not for a pull request whose head can move. A required check counts
-# only when a check run of that name from the app the rules name succeeded:
-# another app can use the same name.
+# commit, not for a pull request whose head can move.
 #
-# Naming the app is not enough for GitHub Actions. Any workflow whose token has
-# `checks: write` can post a check run as GitHub Actions under any name, and
-# since the newest run decides, a forged success would override a real failure.
-# So a check from Actions counts only when its run is a job of a workflow run
-# for this commit from the workflow file below, on a pull request into the
-# branch: a job's ID is its check run's ID, and a run posted through the checks
-# API is no job. A run that is not bound that way is ignored, as if it had not
-# been posted.
-#
-# The pull request matters because a `pull_request` run uses the workflow files
-# of the merge commit. Someone could push a branch whose ci.yml reports success
-# whatever happens, open a pull request from the Dependabot branch into it, and
-# get a run with this commit as its head and the listed path, but the wrong
-# base. So the run must list the pull request given, and its base must be this
-# repository's branch. The argument "merged" skips that, for the pull requests
-# that were merged already: GitHub lists none for their runs. Only the live job
-# passes it, and only to read history; it must never gate a push.
-#
-# That binds a check to a workflow file in a pull request into the branch, not
-# to what the file holds. A pull request into the branch can edit ci.yml itself
-# and decide what the job reports; this cannot see that, and reading the diff of
-# the pull request, workflow files included, before running the merge script
-# does. The table is kept here by hand. A required check from Actions that is
-# missing from it fails, with a message saying so, until someone adds it.
-#
-# When a check ran more than once on the
-# commit, the newest run decides, as it does for GitHub. Run IDs only grow, so
-# the newest is the highest ID. Start times would not do: a queued rerun has
-# none yet, and would sort before the older run it replaces.
-#
-# A check counts only when it concluded success, with one exception. GitHub's
-# code scanning check, "CodeQL" from the github-advanced-security app, concludes
-# neutral on most Dependabot pull requests, titled "2 configurations not
-# found": it cannot compare alerts against main, and says so. GitHub lets a
-# neutral check satisfy the rules, and refusing it here would refuse nearly
-# every Dependabot PR. Only that notice is accepted, not any neutral result
-# from the app. No other check may be neutral, and none may be skipped.
+# The rules that decide are in scripts/required_checks/, each explained next to
+# its code: runs.jq picks the workflow runs whose jobs count, verdicts.jq gives
+# each required check its line, and workflows.json lists the workflow file that
+# produces each required check from GitHub Actions.
 #
 # Only check runs are understood. A required check without an integration ID
 # could be a commit status, which this does not read, so it is refused.
@@ -82,23 +47,21 @@ sha=$2
 branch=$3
 pr=$4
 
+RULES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/required_checks"
+readonly RULES_DIR
+
 # Says why it could not read something, and ends with the verdict "cannot tell".
 cannot_read() { # what
   echo "cannot tell: GitHub did not answer a request for $1" >&2
   exit 3
 }
 
-# The github-advanced-security app, which produces the "CodeQL" check.
-readonly CODE_SCANNING_APP_ID=57789
-readonly ACTIONS_APP_ID=15368
-
 # The workflow file that produces each required check from GitHub Actions: a
 # regular expression for the check's name, and the file's path.
-readonly EXPECTED_WORKFLOWS='[
-  ["^zizmor$", ".github/workflows/zizmor.yml"],
-  ["^dependency-review$", ".github/workflows/dependency-review.yml"],
-  ["^checks / ", ".github/workflows/ci.yml"]
-]'
+expected=$(cat "${RULES_DIR}/workflows.json") || {
+  echo "cannot tell: ${RULES_DIR}/workflows.json is missing" >&2
+  exit 3
+}
 
 required=$(gh api "repos/${repo}/rules/branches/${branch}" \
   --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | unique') ||
@@ -119,15 +82,8 @@ fi
 workflow_runs=$(gh api --paginate "repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100") ||
   cannot_read "the workflow runs of ${sha}"
 runs_to_read=$(jq --raw-output --slurp --arg sha "${sha}" --arg pr "${pr}" \
-  --arg branch "${branch}" --arg repo "${repo}" --argjson expected "${EXPECTED_WORKFLOWS}" '
-  [.[].workflow_runs[]
-    | select(.head_sha == $sha and .event == "pull_request"
-        and (.path as $path | any($expected[]; .[1] == $path))
-        and ($pr == "merged"
-          or any(.pull_requests[]?;
-               (.number | tostring) == $pr and .base.ref == $branch
-               and ((.base.repo.url // "") | ascii_downcase | endswith("/repos/" + ($repo | ascii_downcase))))))
-    | "\(.id) \(.path)"] | unique | .[]' <<<"${workflow_runs}") ||
+  --arg branch "${branch}" --arg repo "${repo}" --argjson expected "${expected}" \
+  --from-file "${RULES_DIR}/runs.jq" <<<"${workflow_runs}") ||
   cannot_read "the workflow runs of ${sha}, which were not JSON"
 
 jobs='[]'
@@ -143,31 +99,9 @@ check_runs=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page
   cannot_read "the check runs of ${sha}"
 
 verdicts=$(jq --raw-output --slurp --argjson required "${required}" \
-    --argjson code_scanning_app "${CODE_SCANNING_APP_ID}" \
-    --argjson actions_app "${ACTIONS_APP_ID}" \
-    --argjson expected "${EXPECTED_WORKFLOWS}" --argjson jobs "${jobs}" '
-    [.[].check_runs[]] as $runs
-    | $required[]
-    | . as $req
-    | [$runs[] | select(.name == $req.context and .app.id == $req.integration_id)] as $named
-    | ([$expected[] | select(.[0] as $re | $req.context | test($re))][0] | .[1]) as $path
-    | (if $req.integration_id != $actions_app then $named
-       else [$named[] | select(.id as $id | any($jobs[]; .id == $id and .path == $path))]
-       end) as $candidates
-    | ($candidates | sort_by(.id) | last) as $run
-    | if $req.integration_id == $actions_app and $path == null and ($named | length) > 0
-        then "fail\t\($req.context)\tno workflow is listed for this check in check_required_checks.sh"
-      elif $run == null and ($named | length) > 0 and $path != null
-        then "pending\t\($req.context)\tno run reported from \($path)"
-      elif $run == null then "pending\t\($req.context)\tno run reported"
-      elif $run.status != "completed" then "pending\t\($req.context)\t\($run.status)"
-      elif $run.conclusion == "success" then "pass\t\($req.context)\tsuccess"
-      elif $run.conclusion == "neutral" and $req.context == "CodeQL"
-        and $req.integration_id == $code_scanning_app
-        and (($run.output.title // "") | test("^[0-9]+ configurations? not found$"))
-        then "pass\t\($req.context)\tneutral, \($run.output.title)"
-      else "fail\t\($req.context)\t\($run.conclusion)"
-      end' <<<"${check_runs}") || cannot_read "the check runs of ${sha}, which were not JSON"
+  --argjson expected "${expected}" --argjson jobs "${jobs}" \
+  --from-file "${RULES_DIR}/verdicts.jq" <<<"${check_runs}") ||
+  cannot_read "the check runs of ${sha}, which were not JSON"
 
 printf '%s\n' "${verdicts}"
 

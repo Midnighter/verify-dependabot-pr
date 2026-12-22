@@ -1,0 +1,5 @@
+[
+  ["^zizmor$", ".github/workflows/zizmor.yml"],
+  ["^dependency-review$", ".github/workflows/dependency-review.yml"],
+  ["^checks / ", ".github/workflows/ci.yml"]
+]
