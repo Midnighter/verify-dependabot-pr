@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which always runs, and `src/main.ts` only exports `run` for the tests. A new
   test runs the built bundle with `JEST_WORKER_ID` set and expects the checks
   to run.
+- The merge script `scripts/merge_dependabot_prs.sh` now takes
+  `<PR number>:<reviewed SHA>` arguments and pushes only the reviewed change.
+  Until now it took PR numbers, so a commit pushed to the branch between the
+  review and the script's run was approved and pushed to `main` through the admin
+  bypass. The head must be the reviewed commit, or a single commit on `main`
+  with a verified signature, the same message, and exactly the tree that
+  replaying the reviewed change there gives. Anything else is skipped for another
+  review, including a rebase that had a conflict to resolve. The new
+  `review <PR number>` mode prints the diff and the argument for it. The script
+  now needs Git 2.40 or later.
 - The merge script `scripts/merge_dependabot_prs.sh` no longer trusts the exit
   status of `gh pr checks` before it pushes to `main` through the admin bypass.
   That command exits 0 when required checks were cancelled or skipped, and

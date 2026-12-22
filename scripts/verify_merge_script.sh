@@ -4,17 +4,18 @@
 # that it merges or skips each one as intended.
 #
 # The merge script keeps no copy of the action's commit rules, so there is
-# nothing here about signatures or commit authorship. What it does cover is the
-# script's mechanical safety, which holds whether or not a PR was reviewed:
-# which pull requests it will touch at all, that every status check main's
-# rules require succeeded on the commit, and that it pushes that exact commit
-# rather than wherever the branch has moved to since.
+# nothing here about commit authorship. What it does cover is the script's
+# mechanical safety: which pull requests it will touch at all, that it merges
+# only the change that was reviewed, that every status check main's rules
+# require succeeded on the commit, and that it pushes that exact commit rather
+# than wherever the branch has moved to since.
 #
-# `gh` and `git` are replaced by stubs on PATH, so no network or repository is
-# needed and nothing can be pushed. The push stub prints the ref it was given,
-# which is the only signal a case reads as success: it stands in for a
-# fast-forward of main, so a change that pushes the wrong commit, or pushes
-# when it should not, is what these cases exist to catch.
+# `gh` is replaced by a stub on PATH. git is real, because whether a rebased
+# commit carries the reviewed change is a question only git can answer: each
+# case runs in a fresh clone of a temporary bare repository, so no network is
+# needed and nothing can reach GitHub. The only signal a case reads as success
+# is where that repository's main ends up, so a change that pushes the wrong
+# commit, or pushes when it should not, is what these cases exist to catch.
 #
 # The stub answers the two REST calls scripts/check_required_checks.sh makes,
 # which the cases below feed with the rules and check runs a real repository
@@ -34,29 +35,95 @@ readonly MERGE_SCRIPT="${SCRIPT_DIR}/merge_dependabot_prs.sh"
 
 readonly DEPENDABOT_ID=49699333
 readonly BASE_REPO_ID=1260740686
-readonly HEAD_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+readonly BRANCH="dependabot/npm_and_yarn/example"
+# A well-formed SHA that no repository here holds.
 readonly OTHER_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-export HEAD_SHA
+export BRANCH
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 mkdir -p "${work}/bin"
 PATH="${work}/bin:${PATH}"
+export ORIGIN="${work}/origin.git"
+export CALLS="${work}/calls" # the comments and reviews the script posted
+
+# Nothing of the caller's git setup may reach the temporary repositories: a hook
+# exports GIT_DIR, and the maintainer signs commits. The only protocol allowed
+# is a local one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+export GIT_ALLOW_PROTOCOL=file
+
+# Commits a change to deps.txt on top of a commit, and prints the new SHA.
+commit_on() { # base SHA, message, sed expression
+  git -C "${work}/seed" checkout --quiet --detach "$1" &&
+    sed -e "$3" "${work}/seed/deps.txt" >"${work}/deps.txt" &&
+    cp "${work}/deps.txt" "${work}/seed/deps.txt" &&
+    git -C "${work}/seed" commit --quiet --all --message "$2" &&
+    git -C "${work}/seed" rev-parse HEAD
+}
+
+git init --quiet --initial-branch=main "${work}/seed"
+printf '%s 1\n' alpha bravo charlie delta echo foxtrot golf >"${work}/seed/deps.txt"
+git -C "${work}/seed" add deps.txt
+git -C "${work}/seed" commit --quiet --message "initial"
+
+readonly BUMP="build(deps): bump bravo from 1 to 2"
+MAIN=$(git -C "${work}/seed" rev-parse HEAD)
+# The commit that was reviewed, and main after it moved on.
+REVIEWED=$(commit_on "${MAIN}" "${BUMP}" 's/bravo 1/bravo 2/')
+MOVED_MAIN=$(commit_on "${MAIN}" "foxtrot" 's/foxtrot 1/foxtrot 2/')
+# The reviewed change replayed onto the moved main, and heads that are not that.
+REBASED=$(commit_on "${MOVED_MAIN}" "${BUMP}" 's/bravo 1/bravo 2/')
+TAMPERED=$(commit_on "${MOVED_MAIN}" "${BUMP}" 's/bravo 1/bravo 2/; s/echo 1/echo 666/')
+REWORDED=$(commit_on "${MOVED_MAIN}" "bump bravo" 's/bravo 1/bravo 2/')
+# A commit of its own that is not on main, below a faithful replay.
+UNREVIEWED=$(commit_on "${MOVED_MAIN}" "extra" 's/echo 1/echo 666/')
+STACKED=$(commit_on "${UNREVIEWED}" "${BUMP}" 's/bravo 1/bravo 2/')
+# "Update branch": the replayed tree and message, with main as first parent.
+MERGE=$(git -C "${work}/seed" commit-tree "${REBASED}^{tree}" \
+  -p "${MOVED_MAIN}" -p "${REVIEWED}" -m "${BUMP}")
+# Pushes after the review that need no rebase: a commit on top of the reviewed
+# one, and a single commit in its place.
+ADDED=$(commit_on "${REVIEWED}" "extra" 's/echo 1/echo 666/')
+REPLACED=$(commit_on "${MAIN}" "${BUMP}" 's/bravo 1/bravo 2/; s/echo 1/echo 666/')
+# main changed the line next to the reviewed one, so the replay conflicts.
+ADJACENT_MAIN=$(commit_on "${MAIN}" "charlie" 's/charlie 1/charlie 2/')
+RESOLVED=$(commit_on "${ADJACENT_MAIN}" "${BUMP}" 's/bravo 1/bravo 2/')
+
+git init --quiet --bare --initial-branch=main "${ORIGIN}"
+# GitHub serves a commit by SHA after its branch has moved off it.
+git -C "${ORIGIN}" config uploadpack.allowAnySHA1InWant true
+for sha in "${MAIN}" "${REVIEWED}" "${MOVED_MAIN}" "${REBASED}" "${TAMPERED}" \
+  "${REWORDED}" "${STACKED}" "${MERGE}" "${ADDED}" "${REPLACED}" \
+  "${ADJACENT_MAIN}" "${RESOLVED}"; do
+  git -C "${work}/seed" push --quiet "${ORIGIN}" "${sha}:refs/keep/${sha}" || exit 1
+done
 
 # Serves PR_JSON for the pull request endpoint and applies whatever --jq filter
 # the script asked for, so the script parses its own real output. CHECKS_EXIT
 # decides nothing about checks (see below), and PR_VIEW_SHA what the PR's head
-# is by the time the script re-reads it. RULES_JSON is what main's rules
+# is by the time the script re-reads it, if not the branch's. REBASE_TO is
+# where "@dependabot rebase" moves the branch, MAIN_MOVES_TO where main moves
+# while the checks are read, and VERIFIED what GitHub says of a commit's
+# signature. RULES_JSON is what main's rules
 # endpoint returns, and CHECK_RUNS_JSON what the check-runs endpoint returns,
 # one JSON document per page. WORKFLOW_RUNS_JSON is what the endpoint listing a
 # commit's workflow runs returns, and JOBS_JSON the jobs of each run by run ID.
-# WORKFLOW_RUNS_FAILS and JOBS_FAIL make those requests fail. Everything that would change state succeeds silently.
+# WORKFLOW_RUNS_FAILS and JOBS_FAIL make those requests fail. Comments and
+# reviews are recorded in CALLS.
 cat >"${work}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"repo view"*) echo "Midnighter/verify-dependabot-pr"; exit 0 ;;
   *"pr checks"*) echo "gh pr checks must not gate the push" >&2; exit 99 ;;
-  *"check-runs"*) printf '%s\n' "${CHECK_RUNS_JSON}"; exit 0 ;;
+  *"check-runs"*)
+    [[ -z "${MAIN_MOVES_TO:-}" ]] || git -C "${ORIGIN}" update-ref refs/heads/main "${MAIN_MOVES_TO}"
+    printf '%s\n' "${CHECK_RUNS_JSON}"
+    exit 0 ;;
   *"actions/runs?"*)
     [[ -z "${WORKFLOW_RUNS_FAILS:-}" ]] || { echo "gh: HTTP 403" >&2; exit 1; }
     printf '%s\n' "${WORKFLOW_RUNS_JSON}"
@@ -66,8 +133,13 @@ case "$*" in
     [[ "$*" =~ actions/runs/([0-9]+)/jobs ]]
     printf '%s' "${JOBS_JSON}" | jq --compact-output --arg id "${BASH_REMATCH[1]}" '.[$id]'
     exit 0 ;;
-  *"pr comment"* | *"--method POST"*) exit 0 ;;
-  *"pr view"*) echo "${PR_VIEW_SHA:-${HEAD_SHA}}"; exit 0 ;;
+  *"pr comment"*)
+    echo "$*" >>"${CALLS}"
+    [[ -z "${REBASE_TO:-}" || "$*" != *"@dependabot rebase"* ]] ||
+      git -C "${ORIGIN}" update-ref "refs/heads/${BRANCH}" "${REBASE_TO}"
+    exit 0 ;;
+  *"--method POST"*) echo "$*" >>"${CALLS}"; exit 0 ;;
+  *"pr view"*) echo "${PR_VIEW_SHA:-$(git -C "${ORIGIN}" rev-parse "refs/heads/${BRANCH}")}"; exit 0 ;;
 esac
 
 filter="."
@@ -79,30 +151,13 @@ done
 
 case "$*" in
   *"rules/branches"*) body="${RULES_JSON}" ;;
+  *"/commits/"*) body="{\"commit\":{\"verification\":{\"verified\":${VERIFIED:-true}}}}" ;;
   *) body="${PR_JSON}" ;;
 esac
 printf '%s' "${body}" | jq -r "${filter}"
 STUB
 
-# The branch always looks rebased onto main, so the wait loop exits at once and
-# a case is decided by the rules rather than by a timeout. The pre-push
-# ancestry check asks about a commit SHA rather than the branch, and FF_EXIT
-# decides that one, so a case can make the push a non-fast-forward.
-cat >"${work}/bin/git" <<'STUB'
-#!/usr/bin/env bash
-case "$1" in
-  rev-parse) echo "${HEAD_SHA}" ;;
-  merge-base)
-    case "${!#}" in
-      origin/*) exit 0 ;;
-      *) exit "${FF_EXIT:-0}" ;;
-    esac
-    ;;
-  push) echo "PUSHED $3" ;;
-esac
-exit 0
-STUB
-chmod +x "${work}/bin/gh" "${work}/bin/git"
+chmod +x "${work}/bin/gh"
 
 # A pull request as the API returns it. head.repo is null when the pull request
 # comes from a fork whose repository is gone.
@@ -112,7 +167,7 @@ pull_request() { # author type, state, base ref, head repo ID or null
     --argjson base_repo "${BASE_REPO_ID}" \
     '{
       head: {
-        ref: "dependabot/npm_and_yarn/example",
+        ref: env.BRANCH,
         repo: (if $head_repo == null then null else { id: $head_repo } end),
       },
       user: { login: "dependabot[bot]", id: $id, type: $type },
@@ -168,9 +223,9 @@ check_runs_rerun() { # check name, conclusion, run ID
 # The workflow runs of the commit's pull request, which hold the jobs behind
 # the checks from GitHub Actions: CI for the four "checks / " jobs, and one run
 # each for zizmor and dependency-review. The filter given applies to the list
-# of runs.
-workflow_runs_page() { # jq filter
-  jq --null-input --compact-output --arg sha "${HEAD_SHA}" "{ workflow_runs: ([
+# of runs, and the runs are for the reviewed commit unless another is given.
+workflow_runs_page() { # jq filter, SHA
+  jq --null-input --compact-output --arg sha "${2:-${REVIEWED}}" "{ workflow_runs: ([
       { id: 1001, path: \".github/workflows/ci.yml\" },
       { id: 1002, path: \".github/workflows/zizmor.yml\" },
       { id: 1003, path: \".github/workflows/dependency-review.yml\" }]
@@ -194,39 +249,94 @@ WORKFLOW_RUNS_JSON="$(workflow_runs_page)"
 JOBS_JSON="$(jq --compact-output . <<<"${JOBS}")"
 export RULES_JSON CHECK_RUNS_JSON WORKFLOW_RUNS_JSON JOBS_JSON
 
+# A rebase that the stubbed Dependabot never pushes times out in seconds.
+export REBASE_TIMEOUT=3 REBASE_POLL=1
+
 failed=0
 
-# Runs the merge script for one crafted pull request. "merge" means it reached
-# the push with the commit it had checked; "skip" means it declined.
+# Puts the origin's branches where a case wants them and clones it afresh, so
+# that a commit no branch leads to is not in the clone.
+new_clone() {
+  : >"${CALLS}"
+  rm -rf "${work}/clone"
+  git -C "${ORIGIN}" update-ref refs/heads/main "${MAIN_SHA:-${MAIN}}" &&
+    git -C "${ORIGIN}" update-ref "refs/heads/${BRANCH}" "${BRANCH_SHA:-${REVIEWED}}" &&
+    git clone --quiet "file://${ORIGIN}" "${work}/clone" || exit 1
+}
+
+report() { # name, outcome, wanted, output
+  if [[ "$2" == "$3" ]]; then
+    printf 'ok    %-58s %s\n' "$1" "$2"
+  else
+    printf 'FAIL  %-58s %s, wanted %s\n' "$1" "$2" "$3"
+    printf '        %s\n' "${4//$'\n'/$'\n'        }"
+    failed=1
+  fi
+}
+
+# Runs the merge script for one crafted pull request, with the commit REVIEWED
+# as the reviewed one. "merge" means main ended up on the approved head of the
+# branch; "skip" means the script neither approved nor pushed anything.
+#
+# Assignments in front of a call shape the repository: BRANCH_SHA and MAIN_SHA
+# where the branches start, REBASE_TO and MAIN_MOVES_TO where they move, and
+# REVIEWED_ARG a different SHA to pass. SAYS is text the output must hold, so
+# that a case cannot pass because of another guard, and QUIET=1 requires that
+# nothing was posted on the pull request.
 case_runs() { # name, merge|skip, PR JSON, env assignments...
   local name=$1 want=$2 pr_json=$3
   shift 3
-  local output outcome
+  local output outcome head main main_at_end
 
   # A pull_request call with a bad argument yields nothing, and the script then
   # skips because it could not read the PR, which would look like a pass.
   if ! jq --exit-status type >/dev/null 2>&1 <<<"${pr_json}"; then
-    printf 'FAIL  %-50s the case built no pull request JSON\n' "${name}"
+    printf 'FAIL  %-58s the case built no pull request JSON\n' "${name}"
     failed=1
     return
   fi
 
-  output=$(PR_JSON="${pr_json}" "$@" "${MERGE_SCRIPT}" 42 2>&1)
-  if grep -q "^PUSHED ${HEAD_SHA}:refs/heads/main\$" <<<"${output}"; then
+  new_clone
+  head=${REBASE_TO:-${BRANCH_SHA:-${REVIEWED}}}
+  main=${MAIN_MOVES_TO:-${MAIN_SHA:-${MAIN}}}
+  output=$(cd "${work}/clone" &&
+    PR_JSON="${pr_json}" WORKFLOW_RUNS_JSON="$(workflow_runs_page . "${head}")" \
+      REBASE_TO="${REBASE_TO:-}" MAIN_MOVES_TO="${MAIN_MOVES_TO:-}" \
+      "$@" "${MERGE_SCRIPT}" "42:${REVIEWED_ARG:-${REVIEWED}}" 2>&1)
+  main_at_end=$(git -C "${ORIGIN}" rev-parse refs/heads/main)
+
+  if [[ "${main_at_end}" == "${head}" ]] && grep -q -- "commit_id=${head} " "${CALLS}"; then
     outcome=merge
-  elif grep -q '^PUSHED' <<<"${output}"; then
-    outcome="pushed the wrong ref"
-  else
+  elif [[ "${main_at_end}" == "${main}" ]] && ! grep -q -- '--method POST' "${CALLS}"; then
     outcome=skip
+  else
+    outcome="approved or pushed something else"
+  fi
+  if [[ "${output}" != *"${SAYS:-}"* ]]; then
+    outcome="${outcome} without saying '${SAYS}'"
+  fi
+  if [[ -n "${QUIET:-}" && -s "${CALLS}" ]]; then
+    outcome="${outcome} after posting on the PR"
   fi
 
-  if [[ "${outcome}" == "${want}" ]]; then
-    printf 'ok    %-50s %s\n' "${name}" "${outcome}"
-  else
-    printf 'FAIL  %-50s %s, wanted %s\n' "${name}" "${outcome}" "${want}"
-    printf '        %s\n' "${output}"
-    failed=1
+  report "${name}" "${outcome}" "${want}" "${output}"
+}
+
+# Runs the merge script with arguments it must refuse before it does anything.
+refuses() { # name, arguments...
+  local name=$1
+  shift
+  local output status=0 outcome
+
+  new_clone
+  output=$(cd "${work}/clone" &&
+    PR_JSON="$(genuine_pull_request)" "${MERGE_SCRIPT}" "$@" 2>&1) || status=$?
+  outcome="exit ${status}"
+  if [[ -s "${CALLS}" || "$(git -C "${ORIGIN}" rev-parse refs/heads/main)" != "${MAIN}" ]]; then
+    outcome="${outcome} after acting"
   fi
+
+  report "${name}" "${outcome}" "exit 2" "${output}"
 }
 
 echo "Pull requests the script must fast-forward main onto:"
@@ -358,7 +468,59 @@ case_runs "a required check without an integration ID" skip \
   'RULES_JSON=[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
 case_runs "the PR head moved while checks ran" skip \
   "$(genuine_pull_request)" env "PR_VIEW_SHA=${OTHER_SHA}"
-case_runs "the commit is not a fast-forward of main" skip \
-  "$(genuine_pull_request)" env FF_EXIT=1
+MAIN_MOVES_TO="${MOVED_MAIN}" SAYS="not a fast-forward" \
+  case_runs "main moved while checks ran" skip "$(genuine_pull_request)" env
+
+echo "Rebases that carry the reviewed change:"
+MAIN_SHA="${MOVED_MAIN}" REBASE_TO="${REBASED}" \
+  case_runs "Dependabot replays it on request" merge "$(genuine_pull_request)" env
+# The reviewed commit is on no branch by now, so the script has to fetch it.
+MAIN_SHA="${MOVED_MAIN}" BRANCH_SHA="${REBASED}" \
+  case_runs "Dependabot replayed it before the script ran" merge "$(genuine_pull_request)" env
+
+echo "Heads that are not the reviewed change:"
+SAYS="parent is not on main" QUIET=1 BRANCH_SHA="${ADDED}" \
+  case_runs "a commit pushed after the review" skip "$(genuine_pull_request)" env
+SAYS="parent is not on main" QUIET=1 BRANCH_SHA="${ADDED}" MAIN_SHA="${MOVED_MAIN}" \
+  case_runs "a commit pushed after the review, branch behind main" skip "$(genuine_pull_request)" env
+SAYS="content differs" QUIET=1 BRANCH_SHA="${REPLACED}" \
+  case_runs "the commit replaced after the review, already on main" skip "$(genuine_pull_request)" env
+SAYS="content differs" MAIN_SHA="${MOVED_MAIN}" REBASE_TO="${TAMPERED}" \
+  case_runs "a rebase that changes the content" skip "$(genuine_pull_request)" env
+SAYS="commit message differs" MAIN_SHA="${MOVED_MAIN}" BRANCH_SHA="${REWORDED}" \
+  case_runs "a rebase that changes the commit message" skip "$(genuine_pull_request)" env
+SAYS="without conflicts" MAIN_SHA="${ADJACENT_MAIN}" BRANCH_SHA="${RESOLVED}" \
+  case_runs "a rebase that had a conflict to resolve" skip "$(genuine_pull_request)" env
+SAYS="parent is not on main" MAIN_SHA="${MOVED_MAIN}" BRANCH_SHA="${STACKED}" \
+  case_runs "a replay on top of an unreviewed commit" skip "$(genuine_pull_request)" env
+SAYS="exactly one parent" MAIN_SHA="${MOVED_MAIN}" BRANCH_SHA="${MERGE}" \
+  case_runs "main merged into the branch" skip "$(genuine_pull_request)" env
+SAYS="signature as verified" MAIN_SHA="${MOVED_MAIN}" BRANCH_SHA="${REBASED}" \
+  case_runs "a replay GitHub does not report as verified" skip \
+  "$(genuine_pull_request)" env VERIFIED=false
+SAYS="cannot fetch the reviewed commit" QUIET=1 REVIEWED_ARG="${OTHER_SHA}" \
+  case_runs "a reviewed SHA the repository does not have" skip "$(genuine_pull_request)" env
+
+echo "Arguments it must refuse before touching any PR:"
+refuses "no argument"
+refuses "a PR number without a SHA" 42
+refuses "a short SHA" "42:${REVIEWED:0:7}"
+refuses "a SHA one character too long" "42:${REVIEWED}a"
+refuses "a bad argument after a good one" "42:${REVIEWED}" 43
+refuses "review without a PR number" review
+
+echo "The review mode:"
+# It must show the branch's own change, not what main gained since, and name
+# the commit it showed.
+MAIN_SHA="${MOVED_MAIN}" new_clone
+output=$(cd "${work}/clone" && PR_JSON="$(genuine_pull_request)" "${MERGE_SCRIPT}" review 42 2>&1)
+status=$?
+if [[ ${status} -eq 0 && "${output}" == *"+bravo 2"* && "${output}" != *"-foxtrot"* &&
+  "${output}" == *" 42:${REVIEWED}"* && ! -s "${CALLS}" ]]; then
+  outcome=shown
+else
+  outcome="exit ${status}"
+fi
+report "it prints the diff and the argument that merges it" "${outcome}" shown "${output}"
 
 exit "${failed}"

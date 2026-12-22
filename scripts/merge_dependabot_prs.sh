@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
 #
-# Fast-forwards main onto Dependabot PRs you have already reviewed, one at a
-# time, so that dependabot's own signed commits land unchanged:
+# Fast-forwards main onto Dependabot PRs you have reviewed, one at a time, so
+# that dependabot's own signed commits land unchanged.
 #
-#   1. Comment "@dependabot rebase" on the PR so its branch is rebased onto
-#      the current tip of main (dependabot re-signs the commit itself).
-#   2. Wait for dependabot to push the rebased commit and for every status
-#      check that main's rules require to succeed on that commit.
-#   3. Approve that commit and fast-forward main to it
+#   scripts/merge_dependabot_prs.sh review <PR number>
+#   scripts/merge_dependabot_prs.sh <PR number>:<reviewed SHA> [...]
+#
+# "review" prints the diff of the PR's head and the <PR number>:<SHA> argument
+# for exactly that commit, and changes nothing on GitHub. To merge, the script:
+#
+#   1. Comments "@dependabot rebase" on the PR if its branch is behind main, so
+#      dependabot rebases and re-signs the commit itself.
+#   2. Waits for dependabot to push the rebased commit, checks that it is still
+#      the reviewed change, and waits for every status check that main's rules
+#      require to succeed on it.
+#   3. Approves that commit and fast-forwards main to it
 #      (git push origin <sha>:refs/heads/main) - no merge commit, no squash,
 #      preserving dependabot's original signature.
 #
 # It does not check that the commits came from Dependabot, and nothing else in
 # this repository does either: no workflow here runs this action on this
 # repository's own PRs, because an action cannot gate the PRs that change it.
-# So reading the diff before you call this script is the only authenticity
-# check in the merge path. Do that first.
+# So reading the diff is the only authenticity check in the merge path, and the
+# SHA you pass says which diff you read.
+#
+# The head of the PR must carry that same reviewed change. That means it is the
+# reviewed commit, or all of these hold:
+#
+#   - it has one parent, and that parent is on main
+#   - its tree is the one that replaying the reviewed commit's change onto that
+#     parent gives, without conflicts (git merge-tree, so Git 2.40 or later)
+#   - its commit message is the reviewed commit's
+#   - GitHub reports its signature as verified
+#
+# Anything else skips the PR, and you review it again. That includes a rebase
+# which dependabot resolved differently, such as a regenerated lockfile. Who
+# signed a replayed commit is not checked: it lands only with the content and
+# message you reviewed, but perhaps not under dependabot's name.
 #
 # The script deliberately keeps no copy of the action's rules. A copy drifts
 # from src/policy.ts - this one twice lost rules the action had - and the
@@ -23,7 +44,7 @@
 # worth. If this repository ever wants the check in the merge path, the answer
 # is to use its own released action, not to re-implement it here.
 #
-# What it does check is mechanical, and independent of any review: that the PR
+# What else it checks is mechanical, and independent of any review: that the PR
 # is an open, same-repository Dependabot PR targeting main, that every required
 # status check succeeded on the commit it is about to push, and that it
 # approves and pushes that exact commit rather than wherever the branch has
@@ -34,23 +55,34 @@
 # push goes through the admin bypass, so the ruleset's required status checks
 # do not gate it, and scripts/check_required_checks.sh does instead. It does
 # not use `gh pr checks`, which exits 0 for cancelled and skipped checks.
-# Review the PR before running this.
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CHECK_SCRIPT="${SCRIPT_DIR}/check_required_checks.sh"
 
+usage() {
+  echo "Usage: $0 review <PR number>" >&2
+  echo "       $0 <PR number>:<reviewed SHA> [<PR number>:<reviewed SHA> ...]" >&2
+  echo "A reviewed SHA is the full 40-character commit SHA." >&2
+  exit 2
+}
+
+# Every argument is checked before anything happens, so a typo in the last one
+# does not leave the batch half merged.
+if [[ "${1:-}" == review ]]; then
+  [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || usage
+else
+  [[ $# -gt 0 ]] || usage
+  for arg in "$@"; do
+    [[ "${arg}" =~ ^[0-9]+:[0-9a-f]{40}$ ]] || usage
+  done
+fi
+
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 
-if [[ $# -eq 0 ]]; then
-  echo "Usage: $0 <PR number> [<PR number> ...]" >&2
-  exit 2
-fi
-PR_NUMBERS=("$@")
-
-REBASE_TIMEOUT=300 # seconds to wait for dependabot's rebase push
-REBASE_POLL=10     # seconds between polls
+REBASE_TIMEOUT="${REBASE_TIMEOUT:-300}" # seconds to wait for dependabot's rebase push
+REBASE_POLL="${REBASE_POLL:-10}"        # seconds between polls
 # Seconds to wait for every required check to finish on the pushed commit. CI
 # takes about ten minutes, and a check that has not reported yet counts as
 # unfinished.
@@ -58,18 +90,71 @@ CHECKS_TIMEOUT="${CHECKS_TIMEOUT:-1800}"
 CHECKS_POLL="${CHECKS_POLL:-30}" # seconds between polls of the checks
 DEPENDABOT_ID=49699333
 
-for pr in "${PR_NUMBERS[@]}"; do
-  echo "== PR #${pr} =="
+# Sets branch to the PR's head branch, and fails for a PR this script must leave
+# alone.
+read_pr() { # PR number
+  local pr_data author_id author_type state base_ref head_repo_id base_repo_id
 
   # head.repo is null when the PR comes from a deleted fork, so give it a
   # placeholder that cannot equal the base repo's ID.
-  pr_data=$(gh api "repos/${REPO}/pulls/${pr}" \
+  pr_data=$(gh api "repos/${REPO}/pulls/$1" \
     --jq '[.head.ref, (.user.id | tostring), .user.type, .state, .base.ref,
-           (.head.repo.id // "none" | tostring), (.base.repo.id | tostring)] | @tsv')
+           (.head.repo.id // "none" | tostring), (.base.repo.id | tostring)] | @tsv') ||
+    exit 1
   IFS=$'\t' read -r branch author_id author_type state base_ref head_repo_id base_repo_id <<<"${pr_data}"
 
   # Compare repositories by ID, because a repository can be renamed.
-  if [[ "${author_id}" != "${DEPENDABOT_ID}" || "${author_type}" != "Bot" || "${state}" != "open" || "${base_ref}" != "main" || "${head_repo_id}" != "${base_repo_id}" ]]; then
+  [[ "${author_id}" == "${DEPENDABOT_ID}" && "${author_type}" == "Bot" && "${state}" == "open" && "${base_ref}" == "main" && "${head_repo_id}" == "${base_repo_id}" ]]
+}
+
+# Succeeds when a head carries the reviewed change, as the top of this file
+# defines it. Otherwise prints why and fails. Every step returns explicitly,
+# because set -e does not apply to a function called in a condition.
+same_change() { # reviewed SHA, head SHA
+  local reviewed=$1 head=$2 parents base tree verified
+
+  [[ "${head}" != "${reviewed}" ]] || return 0
+  # A branch that was rebased since the review no longer leads to the commit.
+  git cat-file -e "${reviewed}^{commit}" 2>/dev/null ||
+    git fetch --quiet origin "${reviewed}" ||
+    { echo "cannot fetch the reviewed commit"; return 1; }
+  read -r -a parents <<<"$(git rev-list --parents -n 1 "${head}")"
+  [[ ${#parents[@]} -eq 2 ]] ||
+    { echo "it does not have exactly one parent"; return 1; }
+  git merge-base --is-ancestor "${parents[1]}" origin/main ||
+    { echo "its parent is not on main"; return 1; }
+  base=$(git merge-base "${reviewed}" origin/main) ||
+    { echo "the reviewed commit shares no history with main"; return 1; }
+  tree=$(git merge-tree --write-tree --merge-base="${base}" "${parents[1]}" "${reviewed}") ||
+    { echo "the reviewed change does not replay onto its parent without conflicts"; return 1; }
+  [[ "${tree}" == "$(git rev-parse "${head}^{tree}")" ]] ||
+    { echo "its content differs"; return 1; }
+  [[ "$(git log -1 --format=%B "${head}")" == "$(git log -1 --format=%B "${reviewed}")" ]] ||
+    { echo "its commit message differs"; return 1; }
+  verified=$(gh api "repos/${REPO}/commits/${head}" --jq '.commit.verification.verified') &&
+    [[ "${verified}" == true ]] ||
+    { echo "GitHub does not report its signature as verified"; return 1; }
+}
+
+if [[ "$1" == review ]]; then
+  if ! read_pr "$2"; then
+    echo "PR #$2 is not an open, same-repository Dependabot PR targeting main" >&2
+    exit 1
+  fi
+  git fetch origin -- "${branch}" main
+  # Name the commit once, so the diff and the argument cannot disagree.
+  sha=$(git rev-parse "origin/${branch}")
+  git diff "origin/main...${sha}"
+  echo "After reading the diff, merge it with: $0 $2:${sha}"
+  exit 0
+fi
+
+for arg in "$@"; do
+  pr=${arg%%:*}
+  reviewed_sha=${arg#*:}
+  echo "== PR #${pr} =="
+
+  if ! read_pr "${pr}"; then
     echo "  skipping PR #${pr}: not an open, same-repository Dependabot PR targeting main"
     continue
   fi
@@ -85,7 +170,15 @@ for pr in "${PR_NUMBERS[@]}"; do
   recreated=false
   while true; do
     after_sha=$(git rev-parse "origin/${branch}")
-    if git merge-base --is-ancestor origin/main "origin/${branch}"; then
+    # Before asking for a rebase too: a branch that no longer carries the
+    # reviewed change gets no comment.
+    if ! reason=$(same_change "${reviewed_sha}" "${after_sha}"); then
+      echo "  skipping PR #${pr}: head ${after_sha} is not the reviewed change of ${reviewed_sha}: ${reason}"
+      echo "  review it again with: $0 review ${pr}"
+      after_sha=""
+      break
+    fi
+    if git merge-base --is-ancestor origin/main "${after_sha}"; then
       break
     fi
     if (( elapsed >= REBASE_TIMEOUT )); then

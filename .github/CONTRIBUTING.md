@@ -82,7 +82,7 @@ npm run format:check    # Prettier (`npm run format` rewrites the files)
 npm run typecheck       # TypeScript strict type checking (no emit)
 npm run test            # Jest unit tests with coverage
 npm run test:live       # the built action against this repo's real PRs
-npm run test:merge-script # the merge script against stubbed gh and git
+npm run test:merge-script # the merge script against a stubbed gh
 npm run build           # esbuild bundle → dist/
 ```
 
@@ -144,14 +144,42 @@ models, such as the shape of a real commit message.
 ### The merge script
 
 `scripts/merge_dependabot_prs.sh` fast-forwards `main` onto Dependabot pull
-requests you have already reviewed, so that Dependabot's own signed commits land
+requests you have reviewed, so that Dependabot's own signed commits land
 unchanged. It is a convenience for merging several at once, not a gate.
+
+It takes the commit you reviewed, not only the pull request number:
+
+```bash
+# Prints the diff and the <PR number>:<SHA> argument for that commit.
+scripts/merge_dependabot_prs.sh review 41
+scripts/merge_dependabot_prs.sh 41:<reviewed SHA> 42:<reviewed SHA>
+```
+
+The SHA is the full 40-character one. The head it approves and pushes must carry
+the **same reviewed change**: it is the reviewed commit, or a replay of it that
+meets all of these:
+
+- it has one parent, and that parent is on `main`;
+- its tree is the one that replaying the reviewed commit's change onto that
+  parent gives, without conflicts (`git merge-tree`, which needs Git 2.40 or
+  later);
+- its commit message is the reviewed commit's;
+- GitHub reports its signature as verified.
+
+Anything else skips the pull request without approving or pushing it, and you
+review it again. A rebase that Dependabot resolved
+differently counts as a new change, for example when it regenerated a lockfile,
+or when `main` changed a line next to one the pull request changes. Who signed a
+replayed commit is not checked: it lands only with the content and message you
+reviewed, but perhaps not under Dependabot's name. Comparing patch IDs or
+changed lines instead would accept more rebases, but neither pins down where in
+a file a line ends up.
 
 It deliberately does not check that the commits came from Dependabot, and
 nothing else here does either: no workflow in this repository runs this action
 on this repository's own pull requests, because an action cannot gate the pull
 requests that change it. **Reading the diff is the only authenticity check in
-the merge path**, so review the pull request before you run the script. CI
+the merge path**, and the SHA you pass says which diff you read. CI
 exercises the action against fixtures and against other pull requests of this
 repository, never against the one you are merging.
 
@@ -161,7 +189,7 @@ machinery than the convenience is worth. If this repository ever wants that
 check in the merge path, the right answer is to use its own released action
 rather than to re-implement it.
 
-What the script does check is mechanical, and holds whether or not a pull
+What else the script checks is mechanical, and holds whether or not a pull
 request was reviewed: that it is an open, same-repository Dependabot pull
 request targeting `main`, that every status check `main`'s rules require
 succeeded on the commit, and that it approves and pushes that exact commit
@@ -191,8 +219,9 @@ skipped, and whose `--required` flag filters what a pull request reports instead
 of listing what the rules require.
 
 `scripts/verify_merge_script.sh` covers those decisions, running the script
-against crafted pull requests with `gh` and `git` stubbed, so it needs no token
-and can push nothing. The stub answers the rules and check-run requests with
+against crafted pull requests with `gh` stubbed and a temporary bare repository
+as `origin`, so it needs no token and can push nothing to GitHub. The stub
+answers the rules and check-run requests with
 fixtures, so the check script itself runs unstubbed:
 
 ```bash
@@ -210,7 +239,8 @@ required. Any other verdict on any of them fails it, including "no run reported
 from" a workflow file, which means the job binding is broken.
 
 Add a case when you add a guard. The most valuable ones are those where the
-script would push something other than the commit it checked.
+script would push something other than the change that was reviewed and
+checked.
 
 ## Code style
 
