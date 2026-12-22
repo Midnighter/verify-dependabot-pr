@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Shows what a Dependabot PR's head changes beyond the commit you reviewed, for
-# a PR that scripts/merge_dependabot_prs.sh skipped as "not the reviewed
+# a PR that scripts/dependabot_prs.sh skipped as "not the reviewed
 # change". It only reads: it fetches the two commits and prints, in order,
 #
 #   1. both commits, one line each, and the head's commits that main lacks
