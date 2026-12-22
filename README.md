@@ -425,14 +425,54 @@ their content cannot run as shell code.
 ## Verifying a release
 
 Each release attests that its `dist/index.js` was built by this repository's
-release workflow from a commit on `main`. Download the file at the release tag
-and verify it:
+release workflow, run for the release tag, from a commit on `main`. The release
+commit adds only `dist/` to that source commit. The script below checks both
+claims. It needs `gh` 2.102 or later, signed in with `gh auth login`.
+
+Save it as `verify-release.sh` and run it with the release tag and the release
+commit SHA you reference in `uses:`:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Midnighter/verify-dependabot-pr/0.4.0/dist/index.js
-gh attestation verify index.js --repo Midnighter/verify-dependabot-pr \
-  --signer-workflow Midnighter/verify-dependabot-pr/.github/workflows/release.yml
+bash verify-release.sh <release tag> <release commit SHA>
 ```
+
+```bash
+#!/usr/bin/env bash
+# Usage: bash verify-release.sh <release tag> <release commit SHA>
+set -euo pipefail
+VERSION=${1:?release tag, such as 1.2.3}
+RELEASE_SHA=${2:?release commit SHA you reference in uses:}
+REPO=Midnighter/verify-dependabot-pr
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK}"' EXIT
+
+# The commit the release was built from is the release commit's only parent.
+SOURCE_SHA=$(gh api "repos/${REPO}/commits/${RELEASE_SHA}" \
+  --jq 'if (.parents | length) == 1 then .parents[0].sha else error("expected one parent") end')
+
+# The release commit adds files under dist/ to that parent and changes nothing else.
+gh api "repos/${REPO}/compare/${SOURCE_SHA}...${RELEASE_SHA}" \
+  --jq 'if .total_commits == 1 and all(.files[]; .status == "added" and (.filename | startswith("dist/"))) then "ok" else error("release commit changes more than dist/") end' >/dev/null
+
+# The bundle at that commit was built by the release workflow, run for this tag
+# at the source commit, on a GitHub-hosted runner.
+curl -fsSL -o "${WORK}/index.js" "https://raw.githubusercontent.com/${REPO}/${RELEASE_SHA}/dist/index.js"
+gh attestation verify "${WORK}/index.js" --repo "${REPO}" \
+  --signer-workflow "${REPO}/.github/workflows/release.yml" \
+  --source-ref "refs/tags/${VERSION}" \
+  --source-digest "${SOURCE_SHA}" \
+  --signer-digest "${SOURCE_SHA}" \
+  --deny-self-hosted-runners
+
+# The source commit is on main.
+gh api "repos/${REPO}/compare/main...${SOURCE_SHA}" \
+  --jq 'if .status == "behind" or .status == "identical" then "ok" else error("source commit is not on main: " + .status) end' >/dev/null
+echo "Verified ${VERSION}: ${RELEASE_SHA} was built from ${SOURCE_SHA} on main."
+```
+
+The attestation covers only `dist/index.js`. The check that the release commit
+only adds `dist/` covers `action.yml` and every other file, so reference the
+action by the release commit SHA you verified, not by tag.
 
 ## Required permissions
 

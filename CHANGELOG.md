@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   API under a required check's name, or a run of a pull request into another
   branch, is ignored. When GitHub does not answer a request, the gate stops at
   once with "cannot tell" instead of waiting for checks.
+- The documented release verification checked only the signer workflow's path,
+  so an attestation from a different version of `release.yml`, run from another
+  branch, would have passed. The README now has a script that also requires the
+  release tag as source ref, the release commit's parent as source and signer
+  digest, and a GitHub-hosted runner. It also checks that the release commit
+  adds only `dist/` to that parent, which covers `action.yml`, because the
+  attestation covers only `dist/index.js`. It needs `gh` 2.102 or later.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

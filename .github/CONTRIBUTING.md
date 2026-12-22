@@ -281,6 +281,14 @@ The job that builds the bundle runs only `npm ci --ignore-scripts` and
 produces no artifact, so a compromised development dependency cannot alter the
 bundle that gets attested and released.
 
+The verification script in the README depends on these properties of the
+release: the attestation is signed by `.github/workflows/release.yml` itself,
+not a reusable workflow, on a push of the tag `refs/tags/<version>`, and the
+release commit is a single commit on top of the tagged commit that only adds
+files under `dist/`. Renaming the workflow, moving the attestation into a
+reusable workflow, or changing the tag shape breaks it, so update the script
+in the same change.
+
 There is no major version tag such as `1`, because a tag that moves can point
 consumers at new code without their workflow changing. Consumers reference a
 release tag or its commit SHA.
