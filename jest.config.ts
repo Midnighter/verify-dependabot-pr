@@ -30,6 +30,11 @@ const config: Config = {
       displayName: 'bundle',
       testMatch: ['<rootDir>/tests/bundle/**/*.test.ts'],
     },
+    {
+      ...shared,
+      displayName: 'scripts',
+      testMatch: ['<rootDir>/tests/scripts/**/*.test.ts'],
+    },
   ],
   // src/index.ts is covered by the bundle project, which runs the built file.
   collectCoverageFrom: ['src/**/*.ts', '!src/index.ts'],
