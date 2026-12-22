@@ -14,7 +14,7 @@
     "test:live": "scripts/verify_live_prs.sh",
     "test:merge-script": "scripts/verify_merge_script.sh",
     "lint": "eslint .",
-    "lint:shell": "scripts/run_tool.sh shellcheck scripts/*.sh",
+    "lint:shell": "scripts/run_tool.sh shellcheck scripts/*.sh .agents/skills/*/scripts/*.sh",
     "lint:workflows": "scripts/run_tool.sh actionlint",
     "lint:zizmor": "scripts/run_tool.sh zizmor .github/workflows action.yml",
     "format": "prettier --write .",

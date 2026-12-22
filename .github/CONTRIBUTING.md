@@ -75,7 +75,7 @@ Individual steps:
 
 ```bash
 npm run lint            # ESLint
-npm run lint:shell      # ShellCheck on scripts/
+npm run lint:shell      # ShellCheck on scripts/ and skill scripts
 npm run lint:workflows  # actionlint (and ShellCheck on `run:` steps) on workflows
 npm run lint:zizmor     # zizmor on the workflows and action.yml
 npm run format:check    # Prettier (`npm run format` rewrites the files)
@@ -156,6 +156,10 @@ reviewed, and only when those checks passed.
 scripts/dependabot_prs.sh review 41
 scripts/dependabot_prs.sh merge 41:<reviewed SHA> 42:<reviewed SHA>
 ```
+
+Agents run it through the `merge-dependabot-pr` skill in `.agents/skills/`, which
+shows you each diff, runs the script only with the arguments you confirm, and
+explains every pull request the script skips.
 
 The SHA is the full 40-character one. The head it approves and pushes must carry
 the **same reviewed change**: it is the reviewed commit, or a replay of it that
