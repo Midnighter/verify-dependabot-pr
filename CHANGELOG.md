@@ -36,9 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so an attestation from a different version of `release.yml`, run from another
   branch, would have passed. The README now has a script that also requires the
   release tag as source ref, the release commit's parent as source and signer
-  digest, and a GitHub-hosted runner. It also checks that the release commit
-  adds only `dist/` to that parent, which covers `action.yml`, because the
-  attestation covers only `dist/index.js`. It needs `gh` 2.102 or later.
+  digest, and a GitHub-hosted runner. It requires a full 40-character release
+  commit SHA and that the tag points to that commit, following an annotated tag
+  to its commit. It also checks that the release commit adds exactly
+  `dist/index.js`, `dist/index.js.map` and `dist/index.js.LEGAL.txt` to its
+  parent, so a `dist/package.json` or a changed `action.yml` fails, because the
+  attestation covers only `dist/index.js`. It fails on a `gh` older than 2.102,
+  which compared `--source-ref` case-insensitively.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

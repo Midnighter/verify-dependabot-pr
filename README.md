@@ -426,11 +426,12 @@ their content cannot run as shell code.
 
 Each release attests that its `dist/index.js` was built by this repository's
 release workflow, run for the release tag, from a commit on `main`. The release
-commit adds only `dist/` to that source commit. The script below checks both
-claims. It needs `gh` 2.102 or later, signed in with `gh auth login`.
+commit adds only the bundle's three files under `dist/` to that source commit.
+The script below checks both claims, and that the tag points to the release
+commit. It needs `gh` 2.102 or later, signed in with `gh auth login`.
 
-Save it as `verify-release.sh` and run it with the release tag and the release
-commit SHA you reference in `uses:`:
+Save it as `verify-release.sh` and run it with the release tag and the full
+40-character release commit SHA you reference in `uses:`:
 
 ```bash
 bash verify-release.sh <release tag> <release commit SHA>
@@ -446,13 +447,39 @@ REPO=Midnighter/verify-dependabot-pr
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 
+# Before 2.102.0, gh compared --source-ref case-insensitively.
+if [[ ! "$(gh --version)" =~ gh\ version\ ([0-9]+)\.([0-9]+) ]] \
+  || ((BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 102))); then
+  echo "error: gh 2.102.0 or later is required, found: $(gh --version | head -n1)" >&2
+  exit 1
+fi
+
+# `uses:` needs a full SHA, and a short one could resolve to another commit.
+if [[ ! "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "error: the release commit must be a full 40-character lowercase SHA." >&2
+  exit 1
+fi
+
+# The tag must point to that commit. Follow an annotated tag to its commit.
+REF=$(gh api "repos/${REPO}/git/ref/tags/${VERSION}" --jq '.object.type + " " + .object.sha')
+read -r TYPE OBJECT <<<"${REF}"
+while [[ "${TYPE}" == tag ]]; do
+  REF=$(gh api "repos/${REPO}/git/tags/${OBJECT}" --jq '.object.type + " " + .object.sha')
+  read -r TYPE OBJECT <<<"${REF}"
+done
+if [[ "${TYPE}" != commit || "${OBJECT}" != "${RELEASE_SHA}" ]]; then
+  echo "error: tag ${VERSION} points to ${OBJECT}, not to ${RELEASE_SHA}." >&2
+  exit 1
+fi
+
 # The commit the release was built from is the release commit's only parent.
 SOURCE_SHA=$(gh api "repos/${REPO}/commits/${RELEASE_SHA}" \
   --jq 'if (.parents | length) == 1 then .parents[0].sha else error("expected one parent") end')
 
-# The release commit adds files under dist/ to that parent and changes nothing else.
+# The release commit adds the bundle's three files to that parent, and nothing
+# else. A package.json under dist/ would change how Node loads index.js.
 gh api "repos/${REPO}/compare/${SOURCE_SHA}...${RELEASE_SHA}" \
-  --jq 'if .total_commits == 1 and all(.files[]; .status == "added" and (.filename | startswith("dist/"))) then "ok" else error("release commit changes more than dist/") end' >/dev/null
+  --jq 'if .total_commits == 1 and ([.files[] | .status + " " + .filename] | sort) == ["added dist/index.js", "added dist/index.js.LEGAL.txt", "added dist/index.js.map"] then "ok" else error("release commit does not add exactly the three dist/index.js files") end' >/dev/null
 
 # The bundle at that commit was built by the release workflow, run for this tag
 # at the source commit, on a GitHub-hosted runner.
@@ -471,8 +498,9 @@ echo "Verified ${VERSION}: ${RELEASE_SHA} was built from ${SOURCE_SHA} on main."
 ```
 
 The attestation covers only `dist/index.js`. The check that the release commit
-only adds `dist/` covers `action.yml` and every other file, so reference the
-action by the release commit SHA you verified, not by tag.
+adds nothing but the three `dist/index.js` files covers `action.yml` and every
+other file, and the tag check ties the commit you verified to the release. Reference
+the action by that release commit SHA, not by tag.
 
 ## Required permissions
 

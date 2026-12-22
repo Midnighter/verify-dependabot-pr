@@ -283,11 +283,14 @@ bundle that gets attested and released.
 
 The verification script in the README depends on these properties of the
 release: the attestation is signed by `.github/workflows/release.yml` itself,
-not a reusable workflow, on a push of the tag `refs/tags/<version>`, and the
-release commit is a single commit on top of the tagged commit that only adds
-files under `dist/`. Renaming the workflow, moving the attestation into a
-reusable workflow, or changing the tag shape breaks it, so update the script
-in the same change.
+not a reusable workflow, on a push of the tag `refs/tags/<version>`; the tag
+points to the release commit; and the release commit is a single commit on top
+of the tagged commit that adds exactly `dist/index.js`, `dist/index.js.map` and
+`dist/index.js.LEGAL.txt`. Renaming the workflow, moving the attestation into a
+reusable workflow, changing the tag shape, or changing the files the build
+writes to `dist/` breaks it, so update the script in the same change. Releases
+already published keep the file set they were built with, so a change to it
+needs the script to accept both sets.
 
 There is no major version tag such as `1`, because a tag that moves can point
 consumers at new code without their workflow changing. Consumers reference a
