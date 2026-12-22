@@ -10,6 +10,10 @@
 # require succeeded on the commit, and that it pushes that exact commit rather
 # than wherever the branch has moved to since.
 #
+# The cases for the rules that decide whether a required check succeeded are in
+# Jest (tests/scripts/required_checks.test.ts). This covers the scripts' wiring
+# and the merge flow.
+#
 # `gh` is replaced by a stub on PATH. git is real, because whether a rebased
 # commit carries the reviewed change is a question only git can answer: each
 # case runs in a fresh clone of a temporary bare repository, so no network is
@@ -111,7 +115,8 @@ done
 # while the checks are read, and VERIFIED what GitHub says of a commit's
 # signature. RULES_JSON is what main's rules
 # endpoint returns, and CHECK_RUNS_JSON what the check-runs endpoint returns,
-# one JSON document per page. WORKFLOW_RUNS_JSON is what the endpoint listing a
+# one JSON document per page; CHECK_RUNS_JSON_FIRST, when set, is returned to the
+# first such request instead. WORKFLOW_RUNS_JSON is what the endpoint listing a
 # commit's workflow runs returns, and JOBS_JSON the jobs of each run by run ID.
 # WORKFLOW_RUNS_FAILS and JOBS_FAIL make those requests fail. Comments and
 # reviews are recorded in CALLS.
@@ -122,6 +127,10 @@ case "$*" in
   *"pr checks"*) echo "gh pr checks must not gate the push" >&2; exit 99 ;;
   *"check-runs"*)
     [[ -z "${MAIN_MOVES_TO:-}" ]] || git -C "${ORIGIN}" update-ref refs/heads/main "${MAIN_MOVES_TO}"
+    if [[ -n "${CHECK_RUNS_JSON_FIRST:-}" && ! -e "${CALLS}.first" ]]; then
+      touch "${CALLS}.first"
+      CHECK_RUNS_JSON="${CHECK_RUNS_JSON_FIRST}"
+    fi
     printf '%s\n' "${CHECK_RUNS_JSON}"
     exit 0 ;;
   *"actions/runs?"*)
@@ -213,13 +222,6 @@ check_runs_with() { # check name, jq assignment
   check_runs_page "map(if .name == \"$1\" then $2 else . end)"
 }
 
-# An extra run of one check with the ID given, as a rerun would be. A higher ID
-# than the original's makes it the newer run, a lower one the older.
-check_runs_rerun() { # check name, conclusion, run ID
-  check_runs_page ". + [map(select(.name == \"$1\"))[0]
-    | .id = $3 | .conclusion = \"$2\"]"
-}
-
 # The workflow runs of the commit's pull request, which hold the jobs behind
 # the checks from GitHub Actions: CI for the four "checks / " jobs, and one run
 # each for zizmor and dependency-review. The filter given applies to the list
@@ -238,8 +240,8 @@ workflow_runs_page() { # jq filter, SHA
 # The jobs of those runs. A job's ID is its check run's ID, which check_runs_page
 # numbers from 1 in the order of the required checks: zizmor is 1,
 # dependency-review 2, the four "checks / " jobs 4 to 7, and CodeQL, which is no
-# workflow job, 3. ID 100 is a rerun of a CI job, as check_runs_rerun makes.
-readonly JOBS='{ "1001": { "jobs": [{ "id": 4 }, { "id": 5 }, { "id": 6 }, { "id": 7 }, { "id": 100 }] },
+# workflow job, 3.
+readonly JOBS='{ "1001": { "jobs": [{ "id": 4 }, { "id": 5 }, { "id": 6 }, { "id": 7 }] },
   "1002": { "jobs": [{ "id": 1 }] }, "1003": { "jobs": [{ "id": 2 }] } }'
 
 # By default every required check succeeded, so a case varies one thing.
@@ -258,7 +260,7 @@ failed=0
 # that a commit no branch leads to is not in the clone.
 new_clone() {
   : >"${CALLS}"
-  rm -rf "${work}/clone"
+  rm -rf "${work}/clone" "${CALLS}.first"
   git -C "${ORIGIN}" update-ref refs/heads/main "${MAIN_SHA:-${MAIN}}" &&
     git -C "${ORIGIN}" update-ref "refs/heads/${BRANCH}" "${BRANCH_SHA:-${REVIEWED}}" &&
     git clone --quiet "file://${ORIGIN}" "${work}/clone" || exit 1
@@ -356,98 +358,27 @@ case_runs "a fork whose repository was deleted" skip \
   "$(pull_request Bot open main null)" env
 
 echo "Required checks it must accept:"
-# GitHub's code scanning check concludes neutral on most Dependabot PRs when it
-# cannot find main's configurations, and the rules accept that. Nothing else
-# may.
-case_runs "code scanning neutral, configurations not found" merge \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"
-    | .output = { title: "2 configurations not found" }')"
-case_runs "a cancelled run that a newer run replaced" merge \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 0)"
 case_runs "the required checks spread over two pages" merge \
   "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_page '.[:3]')
 $(check_runs_page '.[3:]')"
 
 echo "Conditions under which it must not push:"
-for conclusion in failure cancelled skipped neutral timed_out action_required stale; do
-  case_runs "a required check ${conclusion}" skip \
-    "$(genuine_pull_request)" env \
-    "CHECK_RUNS_JSON=$(check_runs_with "checks / ci (24)" ".conclusion = \"${conclusion}\"")"
-done
-case_runs "a required check cancelled, and another neutral" skip \
+case_runs "a required check cancelled" skip \
   "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_page 'map(if .name == "zizmor" then .conclusion = "neutral"
-    elif .name == "checks / live" then .conclusion = "cancelled" else . end)')"
-case_runs "a required check never reported" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_page 'map(select(.name != "zizmor"))')"
+  "CHECK_RUNS_JSON=$(check_runs_with "checks / ci (24)" '.conclusion = "cancelled"')"
 case_runs "a required check is still running" skip \
   "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
   "CHECK_RUNS_JSON=$(check_runs_with zizmor '.status = "in_progress" | .conclusion = null')"
-case_runs "a required check only from a different app" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_with dependency-review '.app.id = 99')"
-case_runs "code scanning neutral from a different app" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.app.id = 99 | .conclusion = "neutral"
-    | .output = { title: "2 configurations not found" }')"
-case_runs "code scanning neutral for another reason" skip \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"
-    | .output = { title: "New alerts found" }')"
-case_runs "code scanning neutral with no explanation" skip \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_with CodeQL '.conclusion = "neutral"')"
-case_runs "a newer run of a check was cancelled" skip \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_rerun "checks / ci (24)" cancelled 100)"
-# A run that is queued has no start time yet, and must still count as the newest.
-case_runs "a rerun is queued behind a succeeded run" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_page '. + [map(select(.name == "checks / ci (24)"))[0]
-    | .id = 100 | .status = "queued" | .conclusion = null | .started_at = null]')"
-
-# Any workflow whose token has `checks: write` can post a check run under a
-# required check's name, as GitHub Actions. It is no job of any workflow run.
-forged='{ id: 200, name: "checks / ci (24)", app: { id: 15368 }, status: "completed",
-  conclusion: "success", started_at: "2026-12-17T10:00:00Z" }'
-case_runs "a forged success beside a failed required check" skip \
-  "$(genuine_pull_request)" env \
-  "CHECK_RUNS_JSON=$(check_runs_page "map(if .name == \"checks / ci (24)\" then .conclusion = \"failure\" else . end)
-    | . + [${forged}]")"
-case_runs "a forged success where the check never ran" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "CHECK_RUNS_JSON=$(check_runs_page "map(select(.name != \"checks / ci (24)\")) | . + [${forged}]")"
-case_runs "a check from a workflow the table does not name" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .path = ".github/workflows/other.yml" else . end)')"
-case_runs "a check from a workflow run of another event" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .event = "push" else . end)')"
-case_runs "a check from a workflow run of another commit" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page "map(if .id == 1001 then .head_sha = \"${OTHER_SHA}\" else . end)")"
-# A pull_request run uses the workflow files of the merge commit, so a branch
-# whose ci.yml always succeeds can be the base of a pull request from the
-# Dependabot branch. Its run has this commit as head and the listed path.
-case_runs "a CI run of a pull request into another branch" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].base.ref = "evil" else . end)')"
+# This is the case that proves pending means "ask again".
+case_runs "a required check that finishes while the script waits" merge \
+  "$(genuine_pull_request)" env CHECKS_TIMEOUT=1 CHECKS_POLL=1 \
+  "CHECK_RUNS_JSON_FIRST=$(check_runs_with zizmor '.status = "in_progress" | .conclusion = null')"
+# Asking as for a merged pull request would skip the check of which pull request
+# a run belongs to, and only a case like this one notices.
 case_runs "a CI run of another pull request into main" skip \
   "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
   "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].number = 99 else . end)')"
-case_runs "a CI run of a pull request into another repository" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].base.repo.url = "https://api.github.com/repos/evil/fork" else . end)')"
-case_runs "a CI run that lists no pull request" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests = [] else . end)')"
-case_runs "the pull request among several a run lists" merge \
-  "$(genuine_pull_request)" env \
-  "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(.pull_requests = [{ number: 7, base: { ref: "main", repo: { url: "x" } } }] + .pull_requests)')"
 
 # A failed request must read as "could not tell" at once, not as checks that
 # have not started, which the script would wait out for CHECKS_TIMEOUT. Such a
@@ -456,11 +387,6 @@ case_runs "the workflow run listing fails" skip \
   "$(genuine_pull_request)" env WORKFLOW_RUNS_FAILS=1 CHECKS_TIMEOUT=3600 CHECKS_POLL=3600
 case_runs "a run's job listing fails" skip \
   "$(genuine_pull_request)" env JOBS_FAIL=1 CHECKS_TIMEOUT=3600 CHECKS_POLL=3600
-case_runs "a required check from Actions that no workflow is listed for" skip \
-  "$(genuine_pull_request)" env \
-  "RULES_JSON=$(rules_json | jq --compact-output '(.[1].parameters.required_status_checks) += [{ context: "extra", integration_id: 15368 }]')" \
-  "CHECK_RUNS_JSON=$(check_runs_page '. + [{ id: 8, name: "extra", app: { id: 15368 },
-    status: "completed", conclusion: "success", started_at: "2026-12-17T10:00:00Z" }]')"
 case_runs "the rules list no required checks" skip \
   "$(genuine_pull_request)" env 'RULES_JSON=[{"type":"deletion"}]'
 case_runs "a required check without an integration ID" skip \
