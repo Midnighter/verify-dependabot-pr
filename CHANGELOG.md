@@ -42,7 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dist/index.js`, `dist/index.js.map` and `dist/index.js.LEGAL.txt` to its
   parent, so a `dist/package.json` or a changed `action.yml` fails, because the
   attestation covers only `dist/index.js`. It fails on a `gh` older than 2.102,
-  which compared `--source-ref` case-insensitively.
+  which compared `--source-ref` case-insensitively. A new `release` job in the
+  checks workflow takes that script from the README word for word and runs it
+  against the latest release, so the README cannot drift from the release
+  setup. It fails when the README holds no such script or more than one. The
+  job is not a required check, and the release workflow skips it.
 - The quickstart now verifies and merges from a `workflow_run` workflow, which
   runs as the default branch defines it. The previous `pull_request` workflow
   ran as the pull request's branch defined it, so someone who could push to a

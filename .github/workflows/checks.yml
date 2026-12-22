@@ -80,6 +80,29 @@ jobs:
       - run: npm run build
       - run: scripts/verify_live_prs.sh
 
+  # Runs the release verification script from README.md against the latest
+  # release, so the README cannot drift from the release setup unnoticed. It is
+  # a job of its own and not a step of `live`, because it checks something that
+  # has already shipped: if that release ever fails verification, a required
+  # check would block every pull request, including the one that fixes the
+  # README, until someone bypasses the rules. It is not a required check, so
+  # the failure shows on the pull request and on main without blocking a merge.
+  # Add it to the ruleset to make it block. The release workflow skips it: a
+  # failing check of the previous release must not stop the next one.
+  release:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/verify_latest_release.sh
+
   # Fails when .github/workflows/actions.lock is out of sync with the
   # workflows or a locked pin no longer verifies upstream.
   lockfile:

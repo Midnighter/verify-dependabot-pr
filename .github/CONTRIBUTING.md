@@ -292,6 +292,23 @@ writes to `dist/` breaks it, so update the script in the same change. Releases
 already published keep the file set they were built with, so a change to it
 needs the script to accept both sets.
 
+The `release` job in `.github/workflows/checks.yml` keeps the script honest. It
+runs `scripts/verify_latest_release.sh`, which takes the script from `README.md`
+word for word and runs it against the latest release, the one GitHub marks as
+latest. That is the newest release that is not a draft or a pre-release, so
+pre-releases such as `1.2.3-rc.1` are not checked. The script is the one
+fenced block in the README that starts with `#!/usr/bin/env bash`; the job
+fails when there is none or more than one, so keep it that way and do not add
+another such block. Because it checks the release already published, a change
+to the release setup that the script does not accept fails the job until the
+next release exists, so make the script accept both the old and the new setup.
+The job is not a required check: a release that fails verification would
+otherwise block every pull request, the one that fixes the README included. It
+still fails visibly on pull requests and on `main`. The release workflow skips
+it, so it cannot stop the next release. To make it block merges, add
+`checks / release` to the `main` ruleset's required checks and to the table in
+`scripts/check_required_checks.sh`.
+
 There is no major version tag such as `1`, because a tag that moves can point
 consumers at new code without their workflow changing. Consumers reference a
 release tag or its commit SHA.
