@@ -148,7 +148,9 @@ done
 # every one. That must not fail this job: it is itself a required check, so
 # failing would block every pull request, including the one that fixes it,
 # until someone bypasses the rules. A check that no anchor reported is skipped,
-# with a note, and only that. Anything else a gate verdict says, on any anchor,
+# with a note, and only that: the reason must be exactly "no run reported". The
+# gate's "no run reported from <path>" means runs exist but none is a job of the
+# workflow, which is the breakage this job is here to catch. Anything else a gate verdict says, on any anchor,
 # fails.
 echo "Merged Dependabot PRs whose required checks must read as passed:"
 declare -A gate_verdicts unreported
@@ -156,7 +158,7 @@ for pr in "${verified_prs[@]}"; do
   head=$(gh api "repos/${REPO}/pulls/${pr}" --jq .head.sha)
   gate_verdicts[${pr}]=$(scripts/check_required_checks.sh "${REPO}" "${head}" main 2>&1 || true)
   while IFS=$'\t' read -r verdict name reason; do
-    if [[ "${verdict}" == pending && "${reason}" == "no run reported"* ]]; then
+    if [[ "${verdict}" == pending && "${reason}" == "no run reported" ]]; then
       unreported[${name}]=$((${unreported[${name}]:-0} + 1))
     fi
   done <<<"${gate_verdicts[${pr}]}"
@@ -174,7 +176,7 @@ for pr in "${verified_prs[@]}"; do
   while IFS=$'\t' read -r verdict name reason; do
     if [[ "${verdict}" == pass ]]; then
       passes=$((passes + 1))
-    elif [[ "${verdict}" == pending && "${reason}" == "no run reported"* &&
+    elif [[ "${verdict}" == pending && "${reason}" == "no run reported" &&
       "${unreported[${name}]:-0}" -eq ${#verified_prs[@]} ]]; then
       :
     else
