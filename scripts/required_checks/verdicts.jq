@@ -16,6 +16,7 @@ def actions_app: 15368;
 # A required check counts only when a check run of that name from the app the
 # rules name succeeded: another app can use the same name.
 | [$runs[] | select(.name == $req.context and .app.id == $req.integration_id)] as $named
+# The first row of the table whose pattern matches the check's name decides.
 | ([$expected[] | select(.[0] as $re | $req.context | test($re))][0] | .[1]) as $path
 # Naming the app is not enough for GitHub Actions. Any workflow whose token has
 # `checks: write` can post a check run as GitHub Actions under any name, and
@@ -37,7 +38,7 @@ def actions_app: 15368;
 # is missing from it fails, with a message saying so, until someone adds it.
 | if $req.integration_id == actions_app and $path == null and ($named | length) > 0
     then "fail\t\($req.context)\tno workflow is listed for this check in scripts/required_checks/workflows.json"
-  elif $run == null and ($named | length) > 0 and $path != null
+  elif $run == null and ($named | length) > 0
     then "pending\t\($req.context)\tno run reported from \($path)"
   elif $run == null then "pending\t\($req.context)\tno run reported"
   elif $run.status != "completed" then "pending\t\($req.context)\t\($run.status)"

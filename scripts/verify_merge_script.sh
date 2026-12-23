@@ -139,6 +139,10 @@ case "$*" in
     exit 0 ;;
   *"actions/runs/"*"/jobs"*)
     [[ -z "${JOBS_FAIL:-}" ]] || { echo "gh: HTTP 502" >&2; exit 1; }
+    # Without filter=all, GitHub lists only the latest attempt's jobs, so the
+    # check runs of earlier attempts would be ignored.
+    [[ "$*" == *"filter=all"* ]] ||
+      { echo "gh stub: the jobs request must ask for every attempt" >&2; exit 1; }
     [[ "$*" =~ actions/runs/([0-9]+)/jobs ]]
     printf '%s' "${JOBS_JSON}" | jq --compact-output --arg id "${BASH_REMATCH[1]}" '.[$id]'
     exit 0 ;;
@@ -285,6 +289,11 @@ report() { # name, outcome, wanted, output
 # REVIEWED_ARG a different SHA to pass. SAYS is text the output must hold, so
 # that a case cannot pass because of another guard, and QUIET=1 requires that
 # nothing was posted on the pull request.
+#
+# The script waits on pending checks for CHECKS_TIMEOUT, 30 minutes by default.
+# Each case runs without waiting unless it sets its own, so that a wiring bug
+# that leaves every check pending fails the harness at once instead of hanging
+# it for half an hour per case.
 case_runs() { # name, merge|skip, PR JSON, env assignments...
   local name=$1 want=$2 pr_json=$3
   shift 3
@@ -304,7 +313,7 @@ case_runs() { # name, merge|skip, PR JSON, env assignments...
   output=$(cd "${work}/clone" &&
     PR_JSON="${pr_json}" WORKFLOW_RUNS_JSON="$(workflow_runs_page . "${head}")" \
       REBASE_TO="${REBASE_TO:-}" MAIN_MOVES_TO="${MAIN_MOVES_TO:-}" \
-      "$@" "${SCRIPT}" merge "42:${REVIEWED_ARG:-${REVIEWED}}" 2>&1)
+      CHECKS_TIMEOUT=0 CHECKS_POLL=1 "$@" "${SCRIPT}" merge "42:${REVIEWED_ARG:-${REVIEWED}}" 2>&1)
   main_at_end=$(git -C "${ORIGIN}" rev-parse refs/heads/main)
 
   if [[ "${main_at_end}" == "${head}" ]] && grep -q -- "commit_id=${head} " "${CALLS}"; then
@@ -368,7 +377,7 @@ case_runs "a required check cancelled" skip \
   "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_with "checks / ci (24)" '.conclusion = "cancelled"')"
 case_runs "a required check is still running" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "$(genuine_pull_request)" env \
   "CHECK_RUNS_JSON=$(check_runs_with zizmor '.status = "in_progress" | .conclusion = null')"
 # This is the case that proves pending means "ask again".
 case_runs "a required check that finishes while the script waits" merge \
@@ -377,7 +386,7 @@ case_runs "a required check that finishes while the script waits" merge \
 # Asking as for a merged pull request would skip the check of which pull request
 # a run belongs to, and only a case like this one notices.
 case_runs "a CI run of another pull request into main" skip \
-  "$(genuine_pull_request)" env CHECKS_TIMEOUT=0 CHECKS_POLL=1 \
+  "$(genuine_pull_request)" env \
   "WORKFLOW_RUNS_JSON=$(workflow_runs_page 'map(if .id == 1001 then .pull_requests[0].number = 99 else . end)')"
 
 # A failed request must read as "could not tell" at once, not as checks that

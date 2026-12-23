@@ -246,16 +246,18 @@ function verdicts({
   pages = [PASSED],
   required = REQUIRED,
   jobs = JOBS,
+  expected = EXPECTED,
 }: {
   pages?: CheckRun[][];
   required?: RequiredCheck[];
   jobs?: Job[];
+  expected?: string;
 } = {}): string[] {
   return jq(
     'verdicts.jq',
     [
       ...['--argjson', 'required', JSON.stringify(required)],
-      ...['--argjson', 'expected', EXPECTED],
+      ...['--argjson', 'expected', expected],
       ...['--argjson', 'jobs', JSON.stringify(jobs)],
     ],
     pages.map((runs) => ({ check_runs: runs })),
@@ -382,6 +384,17 @@ describe('verdicts.jq', () => {
       expect(verdicts({ jobs })).toEqual(
         allPassExcept(`pending\tzizmor\tno run reported from ${ZIZMOR}`),
       );
+    });
+
+    it('takes the workflow from the first row of the table that matches', () => {
+      const expected = JSON.stringify([
+        ['^checks / ', CI],
+        ['^checks / live$', '.github/workflows/other.yml'],
+      ]);
+      const required = [{ context: 'checks / live', integration_id: ACTIONS }];
+      expect(verdicts({ required, expected })).toEqual([
+        'pass\tchecks / live\tsuccess',
+      ]);
     });
 
     // What runs.jq leaves out, such as a run of another pull request, has no job.

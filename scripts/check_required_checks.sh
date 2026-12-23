@@ -58,8 +58,9 @@ cannot_read() { # what
 
 # The workflow file that produces each required check from GitHub Actions: a
 # regular expression for the check's name, and the file's path.
-expected=$(cat "${RULES_DIR}/workflows.json") || {
-  echo "cannot tell: ${RULES_DIR}/workflows.json is missing" >&2
+expected=$(jq --compact-output --exit-status 'if type == "array" then . else error end' \
+  "${RULES_DIR}/workflows.json" 2>/dev/null) || {
+  echo "cannot tell: ${RULES_DIR}/workflows.json is missing or not a JSON list" >&2
   exit 3
 }
 
