@@ -307,7 +307,10 @@ The short summary line should be in the imperative mood, lowercase, and under
 
 ## Releasing
 
-Push a version tag on `main`:
+First commit the release notes to `main`: move the entries under
+`[Unreleased]` in `CHANGELOG.md` to a new `[<version>] - <date>` section, and
+point the `uses: Midnighter/verify-dependabot-pr@<version>` examples in
+`README.md` at the new version. Then push a version tag on that commit:
 
 ```bash
 git tag 1.2.3
