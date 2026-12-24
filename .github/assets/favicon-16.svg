@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="230 170 850 850" width="850" height="850">
+  <title>Verify Dependabot PR</title>
+  <defs>
+    <clipPath id="above"><rect x="0" y="0" width="1400" height="740"/></clipPath>
+    <clipPath id="below"><rect x="0" y="740" width="1400" height="660"/></clipPath>
+    <mask id="face">
+      <rect x="0" y="0" width="1400" height="1400" fill="#fff"/>
+      <circle cx="510" cy="600" r="90" fill="#000"/>
+      <circle cx="800" cy="600" r="90" fill="#000"/>
+    </mask>
+    <g id="robot" mask="url(#face)">
+      <circle cx="655" cy="250" r="80"/>
+      <rect x="615" y="290" width="80" height="140"/>
+      <rect x="240" y="560" width="140" height="260" rx="50"/>
+      <rect x="930" y="560" width="140" height="260" rx="50"/>
+      <rect x="320" y="400" width="670" height="610" rx="150"/>
+    </g>
+  </defs>
+  <use href="#robot" fill="#A68AF5" clip-path="url(#above)"/>
+  <use href="#robot" fill="#3F4D63" clip-path="url(#below)"/>
+  <path d="M240 760H1070" stroke="#7DF9E3" stroke-width="90" stroke-linecap="round"/>
+</svg>

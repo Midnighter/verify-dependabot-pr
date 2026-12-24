@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/assets/logo.svg" alt="Verify Dependabot PR logo: a robot in a face-ID frame with a check mark" width="200">
+</p>
+
 # Verify Dependabot PR
 
 [![CI](https://github.com/Midnighter/verify-dependabot-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Midnighter/verify-dependabot-pr/actions/workflows/ci.yml)

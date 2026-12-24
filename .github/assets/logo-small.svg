@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="80 80 1150 1080" width="1150" height="1080">
+  <title>Verify Dependabot PR</title>
+  <defs>
+    <clipPath id="above"><rect x="0" y="0" width="1400" height="740"/></clipPath>
+    <clipPath id="below"><rect x="0" y="740" width="1400" height="660"/></clipPath>
+    <mask id="face">
+      <rect x="0" y="0" width="1400" height="1400" fill="#fff"/>
+      <circle cx="530" cy="610" r="62" fill="#000"/>
+      <circle cx="780" cy="610" r="62" fill="#000"/>
+      <g fill="#000">
+        <path d="M538 830H578Q598 830 598 850V910Q598 930 578 930H588Q518 930 518 860V850Q518 830 538 830Z"/>
+        <rect x="623" y="830" width="80" height="100" rx="20"/>
+        <path d="M748 830H788Q808 830 808 850V860Q808 930 738 930H748Q728 930 728 910V850Q728 830 748 830Z"/>
+      </g>
+    </mask>
+    <g id="robot" mask="url(#face)">
+      <circle cx="655" cy="262" r="72"/>
+      <rect x="625" y="300" width="60" height="130"/>
+      <rect x="250" y="590" width="120" height="230" rx="48"/>
+      <rect x="940" y="590" width="120" height="230" rx="48"/>
+      <rect x="330" y="410" width="650" height="600" rx="150"/>
+    </g>
+  </defs>
+  <g stroke="#8B5CF6" stroke-width="84" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M346 161H203Q139 161 139 225V367"/>
+    <path d="M139 880V1013Q139 1077 203 1077H346"/>
+    <path d="M1171 880V1013Q1171 1077 1107 1077H964"/>
+  </g>
+  <use href="#robot" fill="#A68AF5" clip-path="url(#above)"/>
+  <use href="#robot" fill="#3F4D63" clip-path="url(#below)"/>
+  <g stroke="#7DF9E3" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M139 740H1171" stroke-width="58"/>
+    <path id="check" stroke="#8B5CF6" d="M965 240L1050 322L1171 196" stroke-width="84"/>
+  </g>
+</svg>

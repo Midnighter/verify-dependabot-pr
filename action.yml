@@ -6,7 +6,7 @@ author: Midnighter
 
 branding:
   icon: shield
-  color: blue
+  color: purple
 
 inputs:
   github-token:
