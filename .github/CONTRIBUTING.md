@@ -108,6 +108,8 @@ filter does not match.
 through the project plugin `.amp/plugins/pre-commit-checks.ts`. When a workflow
 changed, the plugin also runs zizmor and `gh actions-lock --verify`, so it needs
 the `gh actions-lock` extension (see [GitHub Actions](#github-actions)).
+`.agents/setup` runs `npm ci --ignore-scripts` in new Amp orbs, so the checks
+find their tools.
 
 ## Testing
 

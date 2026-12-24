@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Prepares a fresh Amp orb. The pre-commit plugin in .amp/plugins/ runs the
+# npm checks before every agent commit, so the dependencies must be installed.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+echo "npm ci --ignore-scripts"
+# Same install as CI: no dependency install scripts.
+time npm ci --ignore-scripts --no-audit --no-fund
