@@ -73,7 +73,7 @@ jobs:
     steps:
       - name: Verify Dependabot PR
         id: verify
-        uses: Midnighter/verify-dependabot-pr@0.4.0
+        uses: Midnighter/verify-dependabot-pr@0.5.0
         with:
           pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
           head-sha: ${{ github.event.workflow_run.head_sha }}
@@ -230,7 +230,7 @@ action needs both:
 ```yaml
 - name: Verify Dependabot PR
   id: verify
-  uses: Midnighter/verify-dependabot-pr@0.4.0
+  uses: Midnighter/verify-dependabot-pr@0.5.0
   with:
     expected-id: "1234" # Dependabot's account ID on your instance.
     expected-web-flow-id: "5678" # web-flow's account ID on your instance.
@@ -399,7 +399,7 @@ their content cannot run as shell code.
   id: verify
   # Later steps still run; verified is "false" on any failure.
   continue-on-error: true
-  uses: Midnighter/verify-dependabot-pr@0.4.0
+  uses: Midnighter/verify-dependabot-pr@0.5.0
 
 - name: Report verification result
   run: |
