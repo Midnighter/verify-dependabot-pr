@@ -11,5 +11,5 @@
 # instead: it is not a Python package, and Dependabot has no ecosystem for gh
 # extensions.
 actionlint-py==1.7.12.25
-shellcheck-py==0.11.0.1
+shellcheck-py==0.12.0.1
 zizmor==1.33.1
